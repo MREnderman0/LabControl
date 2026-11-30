@@ -10,7 +10,7 @@ class GeneratorCard(Card):
     """One physical output, with independent drafts and an explicit load confirmation."""
 
     def __init__(self, page, channel):
-        super().__init__(f"CH {channel}", padding=(16, 12, 16, 14))
+        super().__init__(f"OUT{channel}", padding=(16, 12, 16, 14))
         self.page, self.channel = page, channel
         # Hidden until this session has attempted a waveform write.
         self.output = Pill("", "neutral", dot=True)
@@ -38,7 +38,7 @@ class GeneratorCard(Card):
             fields.setColumnStretch(col, 1)
         self.on = button("开启输出", "primary", "play")
         self.off = button("关闭输出", "", "stop")
-        self.off.setToolTip(f"关闭 CH {channel} 输出")
+        self.off.setToolTip(f"关闭 OUT{channel} 输出")
         self.on.clicked.connect(self.start)
         self.off.clicked.connect(self.stop)
         footer = self.footer()
@@ -65,7 +65,7 @@ class GeneratorCard(Card):
         if receipt is not None:
             label, kind, detail = output_display(receipt)
             self.output.set(label, kind)
-            self.output.setToolTip(f"CH{self.channel}  {detail}\n{RECEIPT_NOTE}")
+            self.output.setToolTip(f"OUT{self.channel}  {detail}\n{RECEIPT_NOTE}")
 
     def start(self):
         try:
@@ -73,7 +73,7 @@ class GeneratorCard(Card):
             self.page.command(
                 "standard_waveform",
                 values,
-                f"确认 CH {self.channel} 实际负载为 50 Ω，输出 {values['frequency']:g} Hz、"
+                f"确认 OUT{self.channel} 实际负载为 50 Ω，输出 {values['frequency']:g} Hz、"
                 f"{1000 * values['amplitude']:g} mVpp、零偏置正弦波？",
                 channel=self.channel,
             )
@@ -84,6 +84,6 @@ class GeneratorCard(Card):
         self.page.command(
             "waveform_stop",
             {},
-            f"关闭信号源 CH {self.channel}？",
+            f"关闭信号源 OUT{self.channel}？",
             channel=self.channel,
         )

@@ -6,6 +6,7 @@ import http.client
 import ipaddress
 import json
 import re
+import time
 from urllib.parse import urlsplit
 
 from lab_control.domain.instruments import DeviceError, DeviceIdentity, ValidationError
@@ -42,6 +43,7 @@ class Rest:
             if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.?", host):
                 raise ValidationError("无效的 Moku 主机名") from None
         self.host, self.timeout, self.trace = host, timeout, trace
+        self.last_response = 0.0
         self.key = None
         self.keep_alive = keep_alive
         self.connection: http.client.HTTPConnection | None = None
@@ -53,7 +55,10 @@ class Rest:
 
     def call(self, method, path, params=None):
         # Selecting a platform can load the FPGA. Ordinary reads keep the configured deadline.
-        timeout = max(60, self.timeout) if path == "moku/platform/4" else self.timeout
+        deploying = path == "moku/platform/4" or re.fullmatch(r"slot[1-4]/[a-z]+", path)
+        timeout = max(60, self.timeout) if deploying or isinstance(params, bytes) else self.timeout
+        if self.connection is not None and time.monotonic() - self.last_response >= 45:
+            self.close()
         conn = self.connection or http.client.HTTPConnection(self.host, 80, timeout=timeout)
         self.connection = conn
         headers = {"Content-Type": "application/json"}
@@ -67,7 +72,12 @@ class Rest:
                 conn.timeout = timeout
                 if conn.sock is not None:
                     conn.sock.settimeout(timeout)
-            conn.request(method, "/api/" + path, None if params is None else json.dumps(params), headers)
+            body = params
+            if isinstance(params, bytes):
+                headers["Content-Type"] = "application/octet-stream"
+            elif params is not None:
+                body = json.dumps(params)
+            conn.request(method, "/api/" + path, body, headers)
             response = conn.getresponse()
             limit = 4 * 1024 * 1024
             raw = response.read(limit + 1)
@@ -79,7 +89,10 @@ class Rest:
                 )
             if response.status != 200:
                 raise DeviceError(f"{path}: HTTP {response.status}")
+            self.last_response = time.monotonic()
             result = json.loads(raw)
+            if path == "v2/bitstreams" and isinstance(result, list):
+                return result
             if not isinstance(result, dict) or result.get("success") is not True or "data" not in result:
                 code = result.get("code") if isinstance(result, dict) else "invalid response"
                 messages = result.get("messages") if isinstance(result, dict) else None

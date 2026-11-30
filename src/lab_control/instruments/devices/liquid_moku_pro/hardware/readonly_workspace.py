@@ -40,9 +40,10 @@ def inspect_workspace(runtime, device_id, folder, *, attached=False):
             panel = window.stack.currentWidget()
             if not isinstance(panel, RolePage) or (panel.device_id, panel.role) != (device_id, role):
                 raise DeviceError(f"{label}分类未打开指定资产的面板")
+            prefix = "OUT" if role == "signal_generator" else "IN"
             if panel.channel != 1 or list(
                 panel.channels.itemText(i) for i in range(panel.channels.count())
-            ) != ["ch1", "ch2", "ch3", "ch4"]:
+            ) != [f"{prefix}{n}" for n in range(1, 5)]:
                 raise DeviceError(f"{label}通道显示不符")
             state = window.controller.states[device_id]
             if (
@@ -55,7 +56,7 @@ def inspect_workspace(runtime, device_id, folder, *, attached=False):
             if not window.grab().save(str(folder / image)):
                 raise DeviceError(f"无法保存{label}界面证据")
             roles.append(
-                {"role": label, "channel": "ch1", "session": state["sessionId"], "screenshot": image}
+                {"role": label, "channel": f"{prefix}1", "session": state["sessionId"], "screenshot": image}
             )
         if len({r["session"] for r in roles}) != 1:
             raise DeviceError("三个面板未复用同一会话")

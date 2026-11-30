@@ -269,7 +269,7 @@ def test_graphite_category_to_ch1_loopback(qtbot, tmp_path, monkeypatch):
             wait(lambda: spectrum.last and spectrum.record_button.text() == "停止记录")
             assert spectrum.chart.property("recordingPhase") == "recording"
             spectrum.refresh_status()
-            assert "共用 ch1 输入前端" in spectrum.role_bar.note.text()
+            assert "共用 IN1 输入前端" in spectrum.role_bar.note.text()
             trace = spectrum.last.batch.measurements[0]
             index = int(np.argmax(trace.values))
             peak, level = float(trace.axis[index]), float(trace.values[index])
@@ -296,7 +296,7 @@ def test_graphite_category_to_ch1_loopback(qtbot, tmp_path, monkeypatch):
         card.off.click()
         wait(lambda: wire.outputs[4]["type"] == "Off")
         wait(lambda: card.output.label.text() == "已关闭")
-        assert source.role_bar.chips.group.button(0).text() == "信号源 · CH1 已关闭"
+        assert source.role_bar.chips.group.button(0).text() == "信号源 · OUT1 已关闭"
         scope = open_role("oscilloscope")
         scope.monitor_button.click()
         wait(lambda: scope.last and np.ptp(scope.last.batch.measurements[0].values) < 50e-6)
@@ -349,7 +349,7 @@ def test_ambiguous_output_write_replaces_only_its_channel_receipt(qtbot, tmp_pat
         qtbot.waitUntil(lambda: card.output.label.text() == "已关闭")
         qtbot.waitUntil(page.cards[2].off.isEnabled)
         page.cards[2].off.click()
-        qtbot.waitUntil(lambda: page.role_bar.chips.group.button(0).text() == "信号源 · CH1、CH2 已关闭")
+        qtbot.waitUntil(lambda: page.role_bar.chips.group.button(0).text() == "信号源 · OUT1、OUT2 已关闭")
         original = wire.call
 
         def bad_ack(method, path, params=None):
@@ -368,7 +368,7 @@ def test_ambiguous_output_write_replaces_only_its_channel_receipt(qtbot, tmp_pat
         assert page.cards[2].output.label.text() == "已关闭"
         window.navigate("仪器测控", "oscilloscope", device)
         chip = window.stack.currentWidget().role_bar.chips.group.button(0)
-        assert chip.text() == "信号源 · CH1 状态待核实 · CH2 已关闭"
+        assert chip.text() == "信号源 · OUT1 状态待核实 · OUT2 已关闭"
         assert sum(p.endswith("/generate_waveform") for _, p, _ in wire.calls) == 3
         runtime.sessions.disconnect(device)
         runtime.connect(device).result(4)

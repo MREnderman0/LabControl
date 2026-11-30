@@ -146,7 +146,7 @@ def preflight(resource, serial, *, workspace=False, verify_four_slot=False):
                 report["assigned_measurement_slots"] = result.readback["slots"]
                 stages[stage] = {
                     "state": "passed",
-                    "reason": "已通过正式适配器读取四槽名单，核对三个角色的槽号。",
+                    "reason": "已通过正式适配器读取当前已部署功能及其位置。",
                 }
             if workspace:
                 stage = "readonly_workspace"
@@ -157,7 +157,7 @@ def preflight(resource, serial, *, workspace=False, verify_four_slot=False):
                 )
                 stages[stage] = {
                     "state": "passed",
-                    "reason": "正式分类卡片分别打开三个 ch1 面板，共用一个在线会话。",
+                    "reason": "正式分类卡片分别打开 IN1 和 OUT1 面板，共用一个在线会话。",
                 }
             stage = "session_close"
         stages[stage] = {"state": "passed", "reason": "运行时会话与进程锁已释放"}

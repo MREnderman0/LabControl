@@ -36,7 +36,7 @@ from .adapter import LABELS
 from .capture_controls import CaptureControls
 from .capture_settings import field
 from .display_controls import MokuScopePlot, MokuSpectrumPlot
-from .protocol import CHANNELS, FOUR_SLOT_SESSION
+from .protocol import CHANNELS
 from .role_bar import RoleBar, role_recording
 from .source_card import GeneratorCard
 
@@ -72,7 +72,7 @@ class RolePage(SpectrumMarkerActions, QWidget):
         header.addWidget(QLabel("通道" if self.kind else "定位通道"))
         self.channels = WorkspaceComboBox()
         for ch in CHANNELS:
-            self.channels.addItem(f"ch{ch}", ch)
+            self.channels.addItem(f"{'IN' if self.kind else 'OUT'}{ch}", ch)
         header.addWidget(self.channels)
         self.header_grid.addLayout(header, 0, 0)
         layout.addLayout(self.header_grid)
@@ -200,7 +200,7 @@ class RolePage(SpectrumMarkerActions, QWidget):
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setSizes([800, 395])
         layout.addWidget(self.splitter, 1)
-        self.channels.currentIndexChanged.connect(self.clear_curve)
+        self.channels.currentIndexChanged.connect(self.change_input)
         self.clear_curve()
         self.controller.frame_ready.connect(self.refresh_plot)
 
@@ -213,7 +213,7 @@ class RolePage(SpectrumMarkerActions, QWidget):
             return
         if self.trigger_receipt and self.trigger_receipt[0] == self.state.get("sessionId"):
             _, actual, ch = self.trigger_receipt
-            source = f"CH{ch}" if ch is not None else "外部"
+            source = f"IN{ch}" if ch is not None else "外部"
             self.readouts.set("trigger", f"{source} · {engineering(actual['level'], 'V')}")
             self.plot.set_drag_state(frozenset(), (ch, actual["level"], False))
         else:
@@ -282,17 +282,16 @@ class RolePage(SpectrumMarkerActions, QWidget):
         return self.controller.states.get(self.device_id, {})
 
     def _attached(self):
-        return self.state.get("capabilityDetails", {}).get("workspace_attached", False)
+        details = self.state.get("capabilityDetails", {})
+        return (
+            self.role in details.get("available_roles", ())
+            if "available_roles" in details
+            else details.get("workspace_attached", False)
+        )
 
     def _confirm(self, message):
         if not self._attached():
-            options = self.controller.records[self.device_id]["config"].get("options", ())
-            action = (
-                "本次连接将选择四槽模式，再核对已部署的仪器。切换模式可能更改当前 FPGA 状态。"
-                if FOUR_SLOT_SESSION in options
-                else "本次连接将核对已有四槽。"
-            )
-            message = action + "请确认原配置已备份且可恢复。\n" + message
+            message = f"首次使用将自动准备{LABELS[self.role]}。\n" + message
         return (
             QMessageBox.question(
                 self,
@@ -313,7 +312,7 @@ class RolePage(SpectrumMarkerActions, QWidget):
             if result.outcome != "success":
                 self.status.setText(result.error)
                 return
-            self.status.setText(f"CH {ch} · 设备已确认命令")
+            self.status.setText(f"{self.channels.currentText()} · 设备已确认命令")
             if on_success:
                 on_success(result)
 
@@ -340,13 +339,13 @@ class RolePage(SpectrumMarkerActions, QWidget):
             return
         ch = self.channel
         if not self._attached() and not self._confirm(
-            f"自动连接{LABELS[self.role]} ch{ch} 并开始读取，不会开启任何输出。"
+            f"自动连接{LABELS[self.role]} IN{ch} 并开始读取，不会开启任何输出。"
         ):
             return
         ticket = self._start_ticket = object()
         session_id = self.state.get("sessionId")
         stop_revision = self.service.stop_revision(self.device_id)
-        self.status.setText(f"正在核对{LABELS[self.role]} ch{ch} 的输入路由…")
+        self.status.setText(f"正在核对{LABELS[self.role]} IN{ch} 的输入路由…")
         self.refresh_status()
 
         def failed(exc):
@@ -422,10 +421,8 @@ class RolePage(SpectrumMarkerActions, QWidget):
         self.connection.setText(state_label(display_connection_state(state)))
         connected = state.get("connectionState") in {"connected", "busy"}
         writable = connected and not (state.get("controlsLocked") or state.get("controlPending"))
-        prefix = "已连接四槽。" if self._attached() else "首次使用时将核对并连接已有四槽。"
         self.hint.setText(
-            prefix
-            + (
+            (
                 "开始监测或记录时自动连接所选输入，不开启任何输出。"
                 if self.kind
                 else "开启输出时自动分配所选端口；仅选择通道不会发信号。"
@@ -459,7 +456,7 @@ class RolePage(SpectrumMarkerActions, QWidget):
             ]
         )
         self.stop_button.setEnabled(pending or running)
-        self.channels.setEnabled(not (pending or running))
+        self.channels.setEnabled(not pending and (not running or writable))
         self.capture.bind(state.get("sessionId"), self.channel)
         self.capture.writable = writable and not pending
         self.capture.buttons()
@@ -478,6 +475,34 @@ class RolePage(SpectrumMarkerActions, QWidget):
         note = snap.get("error") or snap.get("recording_notice") or snap.get("notice")
         if note:
             self.status.setText(note)
+
+    def change_input(self):
+        self.clear_curve()
+        task = self.service.snapshots().get(self.device_id, {})
+        if not task.get("running") or self.kind not in task.get("kinds", ()):
+            return
+        if task.get("recording_kinds") or self.state.get("controlsLocked"):
+            return
+        # Leave the other panel subscribed while this panel verifies its new route.
+        stopped = self.service.stop_role(self.device_id, self.kind)
+        if stopped is None:
+            self.start(False)
+            return
+        ticket = self._start_ticket = object()
+        self.refresh_status()
+
+        def restart(_result):
+            if self._start_ticket is ticket:
+                self._start_ticket = None
+                self.start(False)
+
+        def failed(error):
+            if self._start_ticket is ticket:
+                self._start_ticket = None
+                self.refresh_status()
+                self.status.setText(str(error))
+
+        self.controller.watch(stopped, restart, failed)
 
     def clear_curve(self):
         self.plot.reset()
@@ -575,7 +600,7 @@ class RolePage(SpectrumMarkerActions, QWidget):
             []
             if frame is None
             else [
-                (f"CH{m.channel}", m.axis, m.values)
+                (f"IN{m.channel}", m.axis, m.values)
                 for m in frame.batch.measurements
                 if m.channel == self.channel and m.channel not in self.plot.hidden_channels
             ]

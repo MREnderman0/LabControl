@@ -36,8 +36,8 @@ def generator_status(outputs: dict) -> tuple[str, str, str]:
     details = []
     for channel, receipt in sorted(outputs.items()):
         label, _, detail = output_display(receipt)
-        channels.setdefault(label, []).append(f"CH{channel}")
-        details.append(f"CH{channel}  {detail}")
+        channels.setdefault(label, []).append(f"OUT{channel}")
+        details.append(f"OUT{channel}  {detail}")
     parts = []
     for label in ("状态待核实", "输出中", "已关闭"):
         if label in channels:
@@ -92,7 +92,7 @@ class RoleBar(QWidget):
                 if channel is None and role == page.role and acquisition in kinds:
                     channel = page.channel  # Before the first frame: the channel this page started.
                 channels[role] = channel
-                where = f"ch{channel} " if channel else ""
+                where = f"IN{channel} " if channel else ""
                 phase = recording_phase(role_recording(snap, acquisition))
                 if phase == "preparing":
                     text, kind = f"{label} · {where}准备记录", "info"
@@ -115,7 +115,7 @@ class RoleBar(QWidget):
         self.chips.set_devices(items, self.page.role)
         scope, spectrum = channels.get("oscilloscope"), channels.get("spectrum_analyzer")
         note = (
-            f"示波器与频谱仪共用 ch{scope} 输入前端：阻抗、耦合、衰减和带宽的修改对两者同时生效"
+            f"示波器与频谱仪共用 IN{scope} 输入前端：阻抗、耦合、衰减和带宽的修改对两者同时生效"
             if scope and scope == spectrum
             else ""
         )

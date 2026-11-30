@@ -255,7 +255,7 @@ def test_physical_channels_remap_without_output_and_source_needs_separate_confir
     for kind, label in [("waveform", "示波器"), ("spectrum", "频谱仪")]:
         dev.apply(DeviceCommand("select_measurement_input", {"role": kind.upper()}, ch, True))
         measurement = dev.acquire(AcquisitionRequest(kind, (ch,))).measurements[0]
-        assert measurement.channel == ch and measurement.metadata["channel_label"] == f"{label} ch{ch}"
+        assert measurement.channel == ch and measurement.metadata["channel_label"] == f"{label} IN{ch}"
         assert np.array_equal(measurement.values, [0, 0.05, 0] if kind == "waveform" else [-70, -10, -65])
     assert wire.routes["Slot4InA"] == "Input4" and not any("generate_waveform" in p for _, p, _ in wire.calls)
     cmd = DeviceCommand("standard_waveform", {"frequency": 10000, "amplitude": 0.1}, ch, True)
@@ -275,7 +275,7 @@ def test_fail_closed_and_no_slot_four_deploy_or_output_fanout():
         dev.apply(DeviceCommand("standard_waveform", {"frequency": 10000, "amplitude": 0.1}, 1, True))
     with pytest.raises(DeviceError):
         dev.apply(DeviceCommand("waveform_stop"))
-    wire.names.reverse()
+    wire.names[0] = ""
     with pytest.raises(DeviceError):
         dev.acquire(AcquisitionRequest("waveform"))
     assert not any("generate_waveform" in p or "platform" in p for _, p, _ in wire.calls)

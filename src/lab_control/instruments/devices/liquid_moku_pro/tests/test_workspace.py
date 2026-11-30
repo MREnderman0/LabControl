@@ -53,14 +53,14 @@ def test_one_session_dual_record_stop_replay_export(tmp_path):
         assert segments
         frames = [f for p in segments for f in read_frames(p)]
         samples = [f["measurements"][0] for f in frames]
-        assert {s["metadata"]["channel_label"] for s in samples} == {"示波器 ch1", "频谱仪 ch1"}
+        assert {s["metadata"]["channel_label"] for s in samples} == {"示波器 IN1", "频谱仪 IN1"}
         for s in samples:
             if s["axis_unit"] == "s":
                 assert np.array_equal(s["values"], [0, 0.05, 0])
             else:
                 assert np.array_equal(s["axis"], [0, 10000, 20000]) and s["unit"] == "dBm"
         csv = [p.read_text(encoding="utf-8-sig").splitlines()[0] for p in tmp_path.rglob("*.csv")]
-        for label in ("示波器 ch1", "频谱仪 ch1"):
+        for label in ("示波器 IN1", "频谱仪 IN1"):
             assert any(label in h for h in csv)
     assert wire.key is None
 
@@ -107,7 +107,8 @@ def test_three_role_pages_never_start_output(qtbot, tmp_path):
             else:
                 assert isinstance(panel.plot, OscilloscopePlot if role == "oscilloscope" else SpectrumPlot)
                 assert panel.splitter.count() == 2
-            assert [panel.channels.itemText(n) for n in range(4)] == ["ch1", "ch2", "ch3", "ch4"]
+            prefix = "OUT" if panel.role == "signal_generator" else "IN"
+            assert [panel.channels.itemText(n) for n in range(4)] == [f"{prefix}{n}" for n in range(1, 5)]
             panel.channels.setCurrentIndex(index + 1)
         for index, role in enumerate(ROLES):
             window.navigate("仪器测控", role, key)
@@ -184,8 +185,8 @@ def test_buttons_prepare_selected_ports_and_join_recording_without_writes(qtbot,
         chips = scope.role_bar.chips.group.buttons()
         assert [c.text() for c in chips] == [
             "信号源 · 无输出回执",
-            "示波器 · ch1 采集中",
-            "频谱仪 · ch3 记录中",
+            "示波器 · IN1 采集中",
+            "频谱仪 · IN3 记录中",
         ]
         assert [c.isChecked() for c in chips] == [False, True, False]
         assert scope.role_bar.note.text() == ""
@@ -219,12 +220,12 @@ def test_buttons_prepare_selected_ports_and_join_recording_without_writes(qtbot,
         until(generator.cards[4].output.isVisible)
         assert generator.cards[4].output.label.text() == "输出中"
         assert not generator.cards[1].output.isVisible()
-        assert generator.role_bar.chips.group.buttons()[0].text() == "信号源 · CH4 输出"
+        assert generator.role_bar.chips.group.buttons()[0].text() == "信号源 · OUT4 输出"
         calls = len(wire.calls)
         generator.role_bar.chips.group.buttons()[1].click()
         scope = window.stack.currentWidget()
         assert scope.role == "oscilloscope" and scope.role_bar.chips.group.buttons()[1].isChecked()
-        assert scope.role_bar.chips.group.buttons()[0].text() == "信号源 · CH4 输出"
+        assert scope.role_bar.chips.group.buttons()[0].text() == "信号源 · OUT4 输出"
         assert generator.role_bar.chips.group.buttons()[0].isChecked()
         assert len(wire.calls) == calls
         assert wire.routes["Output4"] == "Slot2OutA" and wire.routes["Slot4InA"] == "Input4"
@@ -235,3 +236,43 @@ def test_buttons_prepare_selected_ports_and_join_recording_without_writes(qtbot,
         rt.close()
         window.closing = True
         window.bridge.worker.shutdown()
+
+
+def test_switch_live_panel_preserves_other_input(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from lab_control.ui.real_window import RealWindow
+
+    rt, key, wire = connected(tmp_path)
+    window = RealWindow(rt)
+    qtbot.addWidget(window)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes)
+
+    def panel(role):
+        window.navigate("仪器测控", role, key)
+        return window.stack.currentWidget()
+
+    def latest(kind, ch):
+        frame = rt.monitoring.latest(key, kind)
+        return frame is not None and frame.request.channels == (ch,)
+
+    try:
+        window.show()
+        scope = panel("oscilloscope")
+        scope.start(False)
+        qtbot.waitUntil(lambda: latest("waveform", 1), timeout=6000)
+        spectrum = panel("spectrum_analyzer")
+        spectrum.channels.setCurrentIndex(3)
+        spectrum.start(False)
+        qtbot.waitUntil(lambda: latest("spectrum", 4), timeout=6000)
+        qtbot.waitUntil(lambda: latest("waveform", 1), timeout=6000)
+        seq = rt.monitoring.latest(key, "waveform").sequence
+        assert spectrum.channels.isEnabled()
+        spectrum.channels.setCurrentIndex(0)
+        qtbot.waitUntil(lambda: latest("spectrum", 1), timeout=6000)
+        qtbot.waitUntil(lambda: latest("waveform", 1) and rt.monitoring.latest(key, "waveform").sequence > seq, timeout=6000)
+        assert latest("waveform", 1)
+    finally:
+        window.timer.stop()
+        window.controller.close()
+        rt.close()

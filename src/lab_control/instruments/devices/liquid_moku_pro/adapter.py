@@ -1,4 +1,4 @@
-"""Attach to a provisioned 4-slot platform; never deploy or reset slots implicitly."""
+"""Route physical front-panel ports to the requested Moku instrument."""
 
 import re
 
@@ -19,7 +19,14 @@ from lab_control.domain.instruments import (
     ValidationError,
 )
 
-from .capture_settings import ACK_ONLY, CAPTURE, apply_capture, capture_capabilities, wire_parameters
+from . import provision
+from .capture_settings import (
+    ACK_ONLY,
+    CAPTURE,
+    apply_capture,
+    capture_capabilities,
+    wire_parameters,
+)
 from .protocol import ADAPTER, CHANNELS, FOUR_SLOT_SESSION, Rest
 
 ROLES = {
@@ -28,7 +35,11 @@ ROLES = {
     "spectrum_analyzer": "spectrumanalyzer",
 }
 KINDS = {"waveform": "oscilloscope", "spectrum": "spectrum_analyzer"}
-LABELS = {"signal_generator": "信号源", "oscilloscope": "示波器", "spectrum_analyzer": "频谱仪"}
+LABELS = {
+    "signal_generator": "信号源",
+    "oscilloscope": "示波器",
+    "spectrum_analyzer": "频谱仪",
+}
 FRONTEND = {
     "impedance": ("50Ohm", "1MOhm"),
     "coupling": ("DC", "AC"),
@@ -43,12 +54,19 @@ def schema(config):
         CHANNELS,
         (
             Capability(
-                "connect_generator_channel", writable=True, requires_confirmation=True, channel_scoped=True
+                "connect_generator_channel",
+                writable=True,
+                requires_confirmation=True,
+                channel_scoped=True,
             ),
             Capability(
                 "shared_frontend",
                 {
-                    key: Parameter("enum", choices=tuple(v.upper() for v in options), required=False)
+                    key: Parameter(
+                        "enum",
+                        choices=tuple(v.upper() for v in options),
+                        required=False,
+                    )
                     for key, options in FRONTEND.items()
                 },
                 writable=True,
@@ -69,7 +87,12 @@ def schema(config):
                 requires_confirmation=True,
                 channel_scoped=True,
             ),
-            Capability("waveform_stop", writable=True, requires_confirmation=True, channel_scoped=True),
+            Capability(
+                "waveform_stop",
+                writable=True,
+                requires_confirmation=True,
+                channel_scoped=True,
+            ),
             Capability(
                 "select_measurement_input",
                 {"role": Parameter("enum", choices=("WAVEFORM", "SPECTRUM"))},
@@ -83,11 +106,9 @@ def schema(config):
 
 def slot_map(names):
     if not isinstance(names, list) or len(names) != 4 or not all(isinstance(n, str) for n in names):
-        raise Unsupported("需要既有四槽模式；不会自动部署或覆盖现有配置")
-    normalized = [n.replace(" ", "").lower() for n in names[:3]]
-    if set(normalized) != set(ROLES.values()):
-        raise Unsupported("前三槽须分别装有信号源、示波器和频谱仪（顺序不限）；不改动第四槽")
-    return {role: normalized.index(group) + 1 for role, group in ROLES.items()}
+        raise Unsupported("设备未返回有效的四槽功能清单，请检查多仪器模式")
+    normalized = [n.replace(" ", "").lower() for n in names]
+    return {role: normalized.index(group) + 1 for role, group in ROLES.items() if group in normalized}
 
 
 def routes(rows):
@@ -115,6 +136,8 @@ class Adapter:
             raise
         self.slots: dict[str, int] = {}
         self.output_receipts: dict[str, dict] = {}
+        self.empty_slots: set[int] = set()
+        self.last_started_output = None
 
     def identify(self):
         return self.identity
@@ -133,7 +156,7 @@ class Adapter:
             raise ValidationError("无效的物理输入通道")
         if not self.api.key:
             return tuple(
-                ParameterReading(op, channel, quality=Quality.STALE, error="等待连接已有仪器槽")
+                ParameterReading(op, channel, quality=Quality.STALE, error="等待启用测量功能")
                 for op in requested
             )
         self._attach()
@@ -143,6 +166,16 @@ class Adapter:
                 data = self._frontend(channel)
             else:
                 role = "oscilloscope" if op.startswith("scope_") else "spectrum_analyzer"
+                if role not in self.slots:
+                    readings.append(
+                        ParameterReading(
+                            op,
+                            channel,
+                            quality=Quality.STALE,
+                            error=f"{LABELS[role]}尚未启用",
+                        )
+                    )
+                    continue
                 method = "samplerate" if op == "scope_samplerate" else CAPTURE[op][0]
                 data = self._slot(role, "GET", "get_" + method)
                 if not isinstance(data, dict) or not data:
@@ -153,29 +186,34 @@ class Adapter:
     @property
     def capability_details(self):
         return {
-            "workspace_attached": bool(self.api.key and self.slots),
+            "workspace_attached": bool(self.api.key),
             "output_receipts": self.output_receipts.copy(),
+            "available_roles": list(self.slots),
         }
 
     def read_status(self):
         # No ownership claim. While recording locks writes, another role may join
         # only an already verified input; checking this must not disturb the recorder.
-        values = {"model": self.identity.model, "attached": self.capability_details["workspace_attached"]}
+        values = {
+            "model": self.identity.model,
+            "attached": self.capability_details["workspace_attached"],
+        }
         if values["attached"]:
             self._attach()
             mapping = self._routes()
             values["measurement_inputs"] = {
-                kind: list(self._inputs(role, mapping)) for kind, role in KINDS.items()
+                kind: list(self._inputs(role, mapping)) for kind, role in KINDS.items() if role in self.slots
             }
         return DeviceStatus(values)
 
-    def _attach(self, *, confirmed=False):
+    def _attach(self, role=None, *, confirmed=False, deploy=True):
         # Only a confirmed user action may claim; discovery and sampling never deploy or claim.
         newly_claimed = not self.api.key
         if newly_claimed:
             if not confirmed:
                 raise DeviceError(
-                    "尚未连接已有四槽，请从仪器面板开始监测或开启输出", "acquisition_setup_blocked"
+                    "请先在测量面板开始监测，或在信号源面板开启输出",
+                    "acquisition_setup_blocked",
                 )
             self.api.call(
                 "POST",
@@ -192,8 +230,33 @@ class Adapter:
             if newly_claimed and FOUR_SLOT_SESSION in self.config.options:
                 # MokuOS 4.4 starts each client outside MiM, even with persisted state.
                 # Only explicitly commissioned assets may select this platform.
-                self.api.call("GET", "moku/platform/4")
-            self.slots = slot_map(self.api.call("GET", "mim/get_instruments"))
+                self._open_platform()
+            try:
+                names = self.api.call("GET", "mim/get_instruments")
+            except DeviceError as exc:
+                if not (
+                    newly_claimed
+                    and confirmed
+                    and role
+                    and FOUR_SLOT_SESSION not in self.config.options
+                    and "multi-instrument mode is not enabled" in str(exc).lower()
+                ):
+                    raise
+                self._open_platform()
+                names = self.api.call("GET", "mim/get_instruments")
+            self.slots = slot_map(names)
+            if role and role not in self.slots:
+                if not confirmed or not deploy:
+                    raise DeviceError(f"{LABELS[role]}尚未启用", "acquisition_setup_blocked")
+                if "" not in names:
+                    raise Unsupported(f"设备资源已占满，无法加载{LABELS[role]}；请先释放闲置功能")
+                slot = names.index("") + 1
+                provision.deploy(self.api, role, ROLES[role], slot)
+                names = self.api.call("GET", "mim/get_instruments")
+                self.slots = slot_map(names)
+                if self.slots.get(role) != slot:
+                    raise DeviceError(f"设备未确认加载{LABELS[role]}")
+            self.empty_slots = {i for i, name in enumerate(names, 1) if not name}
         except Exception as exc:
             self.slots = {}
             if newly_claimed:
@@ -205,7 +268,19 @@ class Adapter:
                     self.close_local()
             raise
 
+    def _open_platform(self):
+        try:
+            self.api.call("GET", "moku/platform/4")
+        except DeviceError as exc:
+            if "bitstream is unavailable" not in str(exc).lower() and "no_bit_stream" not in str(exc).lower():
+                raise
+            # Device reported a missing image, including the empty placeholders used at boot.
+            provision.prepare_platform(self.api)
+            self.api.call("GET", "moku/platform/4")
+
     def _slot(self, role, method, operation, params=None):
+        if role not in self.slots:
+            raise DeviceError(f"{LABELS[role]}尚未启用", "acquisition_setup_blocked")
         return self.api.call(method, f"slot{self.slots[role]}/{ROLES[role]}/{operation}", params)
 
     def _routes(self):
@@ -246,13 +321,18 @@ class Adapter:
         inputs = self._inputs(role, mapping)
         if ch in inputs:
             return inputs[ch]
-        raise DeviceError(f"{LABELS[role]} ch{ch} 没有对应输入路由", "acquisition_setup_blocked")
+        raise DeviceError(f"{LABELS[role]} IN{ch} 没有对应输入路由", "acquisition_setup_blocked")
 
     def _snapshot(self, role, ch):
         logical = self._input(role, ch, self._routes())
         frontend = self._frontend(ch)
         getters = (
-            ("get_timebase", "get_samplerate", "get_acquisition_mode", "get_interpolation")
+            (
+                "get_timebase",
+                "get_samplerate",
+                "get_acquisition_mode",
+                "get_interpolation",
+            )
             if role == "oscilloscope"
             else ("get_span", "get_rbw", "get_window")
         )
@@ -274,9 +354,13 @@ class Adapter:
         ):
             raise Unsupported("每面板一次选择一个物理通道，仅读取已部署仪器的完整帧")
         role, ch = KINDS[request.kind], request.channels[0]
-        self._attach()
+        self._attach(role)
         before = self._snapshot(role, ch)
-        params = dict(wait_reacquire=True, wait_complete=True, timeout=max(0.1, self.config.timeout * 0.7))
+        params = dict(
+            wait_reacquire=True,
+            wait_complete=True,
+            timeout=max(0.1, self.config.timeout * 0.7),
+        )
         spectrum = request.kind == "spectrum"
         if spectrum:
             params.update(units="dBm", psdUnits=False, strict=True)
@@ -300,7 +384,7 @@ class Adapter:
             raise DeviceError("无效帧，未显示或保存", "parse_error") from exc
         if self._snapshot(role, ch) != before:
             raise DeviceError("采集中路由或输入参数改变", "configuration_changed")
-        label = f"{LABELS[role]} ch{ch}"
+        label = f"{LABELS[role]} IN{ch}"
         measurement = Measurement(
             "spectrum" if spectrum else "voltage",
             "dBm" if spectrum else "V",
@@ -329,15 +413,34 @@ class Adapter:
             raise ValidationError("请选择要修改的模拟前端参数")
         if op in CAPTURE:
             body = wire_parameters(op, params)
-            self._attach(confirmed=True)
+            self._attach(
+                "oscilloscope" if op.startswith("scope_") else "spectrum_analyzer",
+                confirmed=True,
+            )
             return apply_capture(self, op, params, body, ch)
-        self._attach(confirmed=True)
+        role = None
+        if op == "select_measurement_input":
+            role = KINDS[params["role"].lower()]
+        elif op not in {"attach_workspace", "shared_frontend"}:
+            role = "signal_generator"
+        self._attach(role, confirmed=True, deploy=op != "waveform_stop")
         if op == "attach_workspace":
-            return ApplyResult("success", op, params, {"slots": self.slots}, acknowledged=True)
+            return ApplyResult(
+                "success",
+                op,
+                params,
+                {"slots": self.slots, "connections": self._routes()},
+                acknowledged=True,
+            )
         mapping = self._routes()
         if op == "shared_frontend":
             consumers = [dest for dest, src in mapping.items() if src == f"Input{ch}"]
-            allowed = {f"Slot{self.slots[r]}In{letter}" for r in KINDS.values() for letter in "ABCD"}
+            allowed = {
+                f"Slot{self.slots[r]}In{letter}"
+                for r in KINDS.values()
+                if r in self.slots
+                for letter in "ABCD"
+            }
             if not consumers or not set(consumers) <= allowed:
                 raise Unsupported("物理通道未连接到测量槽或同时驱动其他目的端，禁止修改前端")
             baseline = self._frontend(ch)
@@ -361,8 +464,16 @@ class Adapter:
                 if exc.code != "acquisition_setup_blocked":
                     raise
                 slot = self.slots[role]
-                if any(src.startswith(f"Slot{slot}Out") for src in mapping.values()):
-                    raise Unsupported("此测量槽驱动其他目的端，禁止改接")
+                # MiM builds a default chain to adjacent instrument inputs. Updating this
+                # panel's input leaves those links intact. Preserve unrelated experiments.
+                panel_inputs = {f"Slot{i}In{letter}" for i in self.slots.values() for letter in "ABCD"}
+                if any(
+                    src.startswith(f"Slot{slot}Out")
+                    and dst not in panel_inputs
+                    and not self._is_empty_port(dst, "In")
+                    for dst, src in mapping.items()
+                ):
+                    raise Unsupported("此测量功能驱动其他设备或物理输出，无法独立切换输入")
                 if role == "oscilloscope" and not any(
                     row["enabled"] is True and row["source"] in ("Input1", "GenericInputA")
                     for row in self._slot(role, "GET", "get_sources")
@@ -370,39 +481,34 @@ class Adapter:
                     raise Unsupported("请在原配置中启用第一路槽输入作为示波器数据源")
                 delta = {"destination": f"Slot{slot}InA", "source": f"Input{ch}"}
                 previous = mapping.get(delta["destination"])
-                if previous is not None and not re.fullmatch(r"Input[1-4]", previous):
-                    raise Unsupported("测量槽输入由其他功能驱动，不覆盖已有路由")
+                if previous and not re.fullmatch(r"Input[1-4]", previous):
+                    panel_sources = {f"Slot{i}Out{letter}" for i in self.slots.values() for letter in "ABCD"}
+                    if previous not in panel_sources and not self._is_empty_port(previous, "Out"):
+                        raise Unsupported(f"所选测量输入由 {previous} 驱动，不覆盖已有路由")
                 self.api.call("POST", "mim/set_connections", {"connections": [delta]})
                 after = self._routes()
                 if after != {**mapping, delta["destination"]: delta["source"]}:
                     raise DeviceError("路由读回不符，最终状态待核实")
                 self._input(role, ch, after)
-            return ApplyResult("success", op, params, {"channel": f"{LABELS[role]} ch{ch}"}, 1)
+            return ApplyResult("success", op, params, {"channel": f"{LABELS[role]} IN{ch}"}, 1)
         role = "signal_generator"
         slot = self.slots[role]
         dest = f"Output{ch}"
+        if op != "waveform_stop" and self.last_started_output and self.last_started_output != dest:
+            previous_source = mapping.get(self.last_started_output)
+            if previous_source not in self._disabled_sources(slot):
+                raise Unsupported(
+                    f"请先关闭 {self.last_started_output.replace('Output', 'OUT')} 并确认已停止输出"
+                )
         src = mapping.get(dest)
-        if src is None and op != "waveform_stop":
-            summary = self._slot(role, "GET", "summary")
-            rows = re.findall(r"^Output ([1-4A-D]) \(([^)]+)\)", summary, re.MULTILINE | re.IGNORECASE)
-            outputs = [
-                (letter.upper() if letter.isalpha() else "ABCD"[int(letter) - 1], state)
-                for letter, state in rows
-            ]
-            for n, state in outputs:
-                port = f"Slot{slot}Out{n}"
-                if (
-                    state.lower() == "off"
-                    and sum(k == n for k, _ in outputs) == 1
-                    and port not in mapping.values()
-                ):
-                    src = port
-                    break
-            if src is None:
-                raise Unsupported("无已核实关闭且空闲的信号源通道，不改接")
+        changes = {}
+        if op != "waveform_stop" and (
+            src is None or self._is_empty_port(src, "Out") or list(mapping.values()).count(src) > 1
+        ):
+            src, changes = self._plan_output(slot, dest, mapping)
         match = re.fullmatch(rf"Slot{slot}Out([A-D])", src or "")
-        if not match or (dest in mapping and list(mapping.values()).count(src) != 1):
-            raise Unsupported(f"信号源 ch{ch} 无独占路由，不覆盖其他功能")
+        if not match or (op == "waveform_stop" and list(mapping.values()).count(src) != 1):
+            raise Unsupported(f"信号源 OUT{ch} 无独占路由，不覆盖其他功能")
         logical = "ABCD".index(match[1]) + 1
         body = {"channel": logical, "strict": True, "type": "Off"}
         if op == "standard_waveform":
@@ -413,18 +519,38 @@ class Adapter:
             ):
                 raise ValidationError("只允许已核实 0 dB 增益及 50 Ω 终端设置的输出")
             body.update(type="Sine", offset=0, **params)
-        if dest not in mapping:
-            self.output_receipts.pop(str(ch), None)
+        if changes:
+            for target in changes:
+                self.output_receipts.pop(target.removeprefix("Output"), None)
             self.api.call(
-                "POST", "mim/set_connections", {"connections": [{"destination": dest, "source": src}]}
+                "POST",
+                "mim/set_connections",
+                {
+                    "connections": [
+                        {"destination": target, "source": source} for target, source in changes.items()
+                    ]
+                },
             )
-            mapping = {**mapping, dest: src}
-            if self._routes() != mapping:
-                raise DeviceError("信号源路由读回不符，未发送波形命令；请核对路由")
+            mapping = {**mapping, **changes}
+            if self._routes() != mapping or list(mapping.values()).count(src) != 1:
+                raise DeviceError("输出路由读回不符，停止开启信号")
         if op == "connect_generator_channel":
-            return ApplyResult("success", op, params, {"channel": f"信号源 ch{ch}"}, 1)
+            return ApplyResult(
+                "success",
+                op,
+                params,
+                {
+                    "channel": f"信号源 OUT{ch}",
+                    "source": src,
+                    "connections": mapping,
+                    "generator_summary": self._slot(role, "GET", "summary"),
+                },
+                1,
+            )
         # A write or its verification can fail after the instrument changed the output.
         self.output_receipts[str(ch)] = {"state": "uncertain"}
+        if op == "standard_waveform":
+            self.last_started_output = dest
         ack = self._slot(role, "POST", "generate_waveform", body)
         if (
             not isinstance(ack, dict)
@@ -438,7 +564,45 @@ class Adapter:
             if body["type"] == "Sine"
             else {"state": "off"}
         )
-        return ApplyResult("success", op, params, {"channel": f"信号源 ch{ch}"}, 1, acknowledged=True)
+        return ApplyResult("success", op, params, {"channel": f"信号源 OUT{ch}"}, 1, acknowledged=True)
+
+    def _is_empty_port(self, endpoint, direction):
+        match = re.fullmatch(rf"Slot([1-4]){direction}[A-D]", endpoint or "")
+        return bool(match and int(match[1]) in self.empty_slots)
+
+    def _disabled_sources(self, slot):
+        summary = self._slot("signal_generator", "GET", "summary")
+        rows = re.findall(r"^Output ([1-4A-D]) \(([^)]+)\)", summary, re.MULTILINE | re.IGNORECASE)
+        return [
+            f"Slot{slot}Out{letter.upper() if letter.isalpha() else 'ABCD'[int(letter) - 1]}"
+            for letter, state in rows
+            if state.lower() == "off" and sum(other.upper() == letter.upper() for other, _ in rows) == 1
+        ]
+
+    def _plan_output(self, slot, dest, mapping):
+        ports = self._disabled_sources(slot)
+        previous = mapping.get(dest)
+        if previous and previous not in ports and not self._is_empty_port(previous, "Out"):
+            raise Unsupported("所选输出已有其他用途，不能自动改接")
+        for source in ports:
+            used = [d for d, s in mapping.items() if s == source and d != dest]
+            if not used:
+                return source, {dest: source}
+        # Rebuild from device readback, including after an application restart. Only move
+        # disabled generator-to-DAC routes; never move a source used by another instrument.
+        # The vendor routing API replaces destinations and has no disconnect operation.
+        for source in ports:
+            old = [d for d, s in mapping.items() if s == source and d != dest]
+            if not all(re.fullmatch(r"Output[1-4]", d) for d in old):
+                continue
+            for muted in ports:
+                if muted != source and all(
+                    re.fullmatch(r"Output[1-4]", d) for d, s in mapping.items() if s == muted
+                ):
+                    changes = dict.fromkeys(old, muted)
+                    changes[dest] = source
+                    return source, changes
+        raise Unsupported("没有可安全改接的空闲信号源，请先关闭正在使用的输出")
 
     def _release_ownership(self):
         if self.api.key:

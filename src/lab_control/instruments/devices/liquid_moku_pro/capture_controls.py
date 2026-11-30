@@ -421,7 +421,12 @@ class CaptureControls(Card):
         if self.page._attached():
             read()
         else:
-            self.page.command("attach_workspace", {}, "连接已有仪器槽并读取参数？", on_success=read)
+            self.page.command(
+                "select_measurement_input",
+                {"role": self.page.kind.upper()},
+                "准备所选输入并读取参数？",
+                on_success=read,
+            )
 
     def finish_group(self):
         self.active = None
@@ -474,6 +479,8 @@ class CaptureControls(Card):
             if op == "spectrum_span" and params["frequency2"] > 300e6 and front.get("bandwidth") == "300MHz":
                 raise ValidationError("当前扫频范围需要 600 MHz 模拟带宽")
             result.append((op, params))
+        if front or any(op == "scope_trigger" and p.get("source") == "CURRENT" for op, p in result):
+            result.insert(0, ("select_measurement_input", {"role": self.page.kind.upper()}))
         return result
 
     def apply(self):
@@ -490,7 +497,7 @@ class CaptureControls(Card):
             self.receipt.setText(str(exc))
             return
         if not queue or not self.page._confirm(
-            "应用这些修改？测量参数作用于当前仪器槽，前端设置由同一物理输入共用。"
+            "应用这些修改？同一输入的阻抗、耦合和衰减将由两个测量面板共用。"
         ):
             return
         try:
@@ -531,6 +538,9 @@ class CaptureControls(Card):
                     return
                 if result.outcome != "success":
                     failed(result.error)
+                    return
+                if op == "select_measurement_input":
+                    submit()
                     return
                 if op == "shared_frontend":
                     self.show_frontend(result.readback)
