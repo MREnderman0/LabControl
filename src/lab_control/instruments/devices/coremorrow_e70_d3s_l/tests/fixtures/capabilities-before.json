@@ -1,0 +1,239 @@
+{
+  "profile": {
+    "adapter_id": "coremorrow.e70_d3s_l",
+    "manufacturer": [
+      "CoreMorrow",
+      "芯明天"
+    ],
+    "models": [
+      "E70.D3S-L"
+    ],
+    "category": "power_supply",
+    "channels": [
+      1,
+      2,
+      3
+    ],
+    "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+    "revision": "E70.D3S-L / vendor SDK 25.09.26; firmware 3.6.46 wire verification",
+    "identity_query": "XMT_E70_READ_IDENTITY",
+    "error_query": ""
+  },
+  "capabilities": {
+    "category": "power_supply",
+    "channels": [
+      1,
+      2,
+      3
+    ],
+    "operations": [
+      {
+        "name": "angle",
+        "parameters": {
+          "value": {
+            "kind": "number",
+            "unit": "mrad",
+            "minimum": 0,
+            "maximum": 10,
+            "choices": [],
+            "required": true,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": false,
+        "writable": true,
+        "requires_confirmation": true,
+        "channel_scoped": true,
+        "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+        "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none"
+      },
+      {
+        "name": "voltage",
+        "parameters": {
+          "value": {
+            "kind": "number",
+            "unit": "V",
+            "minimum": 0,
+            "maximum": 120,
+            "choices": [],
+            "required": true,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": false,
+        "writable": true,
+        "requires_confirmation": true,
+        "channel_scoped": true,
+        "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+        "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none"
+      },
+      {
+        "name": "measured_angle",
+        "parameters": {
+          "value": {
+            "kind": "number",
+            "unit": "mrad",
+            "minimum": 0,
+            "maximum": 10,
+            "choices": [],
+            "required": true,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": true,
+        "writable": false,
+        "requires_confirmation": false,
+        "channel_scoped": true,
+        "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+        "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none"
+      },
+      {
+        "name": "measured_voltage",
+        "parameters": {
+          "value": {
+            "kind": "number",
+            "unit": "V",
+            "minimum": 0,
+            "maximum": 120,
+            "choices": [],
+            "required": true,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": true,
+        "writable": false,
+        "requires_confirmation": false,
+        "channel_scoped": true,
+        "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+        "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none"
+      },
+      {
+        "name": "loop_mode",
+        "parameters": {
+          "value": {
+            "kind": "enum",
+            "unit": "",
+            "minimum": null,
+            "maximum": null,
+            "choices": [
+              "OPEN",
+              "CLOSED"
+            ],
+            "required": true,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": true,
+        "writable": true,
+        "requires_confirmation": true,
+        "channel_scoped": true,
+        "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+        "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none"
+      },
+      {
+        "name": "input_source",
+        "parameters": {},
+        "readable": true,
+        "writable": false,
+        "requires_confirmation": false,
+        "channel_scoped": true,
+        "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+        "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none"
+      },
+      {
+        "name": "device_config",
+        "parameters": {},
+        "readable": true,
+        "writable": false,
+        "requires_confirmation": false,
+        "channel_scoped": false,
+        "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+        "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none"
+      }
+    ]
+  },
+  "commands": {
+    "angle": {
+      "writes": [],
+      "query": "",
+      "select": [],
+      "compare": true
+    },
+    "voltage": {
+      "writes": [],
+      "query": "",
+      "select": [],
+      "compare": true
+    },
+    "measured_angle": {
+      "writes": [],
+      "query": "",
+      "select": [],
+      "compare": true
+    },
+    "measured_voltage": {
+      "writes": [],
+      "query": "",
+      "select": [],
+      "compare": true
+    },
+    "loop_mode": {
+      "writes": [],
+      "query": "",
+      "select": [],
+      "compare": true
+    },
+    "input_source": {
+      "writes": [],
+      "query": "",
+      "select": [],
+      "compare": true
+    },
+    "device_config": {
+      "writes": [],
+      "query": "",
+      "select": [],
+      "compare": true
+    }
+  }
+}

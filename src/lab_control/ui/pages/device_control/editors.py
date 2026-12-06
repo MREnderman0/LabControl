@@ -86,10 +86,13 @@ class FeedbackLabel(QLabel):
 class ParameterEditor(QWidget):
     changed = Signal()
 
-    def __init__(self, spec: Parameter, parent=None, *, label: str = "", simplified: bool = False) -> None:
+    def __init__(
+        self, spec: Parameter, parent=None, *, label: str = "", simplified: bool = False, clamp: bool = True
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("parameterEditor")
         self.spec = spec
+        self.clamp = clamp
         self.simplified = simplified
         self.feedback: QLabel
         self._editing_number = False
@@ -286,6 +289,11 @@ class ParameterEditor(QWidget):
         if not force and (focused is self.unit or self.unit.view().isVisible()):
             return
         if not self.input_is_valid():
+            if not self.clamp:
+                if self.draft()["value"]:
+                    self.feedback.setText("请输入范围内的有限数值")
+                    self._set_error(True)
+                return
             if self._last_valid_draft is not None:
                 factor = self.unit.currentData() or 1
                 previous = self._last_valid_draft
@@ -323,6 +331,14 @@ class ParameterEditor(QWidget):
             if self.spec.kind == "integer" and not value.is_integer():
                 raise ValidationError("请输入整数")
             low, high = self.spec.minimum, self.spec.maximum
+            if not self.clamp:
+                if (low is not None and value < low) or (high is not None and value > high):
+                    raise ValidationError(
+                        f"请输入 {low:g}～{high:g} {self.spec.unit} 范围内的数值"
+                        if low is not None and high is not None
+                        else "输入值超出允许范围"
+                    )
+                return self.spec.validate("value", value)
             if low is not None and high is not None and low > high:
                 raise ValidationError("当前限制没有可用输入范围")
             bounded = max(low, value) if low is not None else value

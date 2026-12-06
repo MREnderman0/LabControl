@@ -47,9 +47,13 @@ class DeviceDefinition:
     # the model protocol while the registry remains the single dispatch point.
     transport_factory: Callable[[ConnectionConfig, Any], Any] | None = None
     capability_schema: Callable[[ConnectionConfig], CapabilitySet] | None = None
+    channel_capability_schema: Callable[[ConnectionConfig, int], CapabilitySet] | None = None
     discovery_factory: Callable[[], Any] | None = None
     identity_requires_adapter: bool = False
     discovery_identity: Callable[[Any, ConnectionConfig], DeviceIdentity] | None = None
+    # Pure match against a shared protocol's configuration payload. The registered
+    # model then performs its own exact, read-only identity verification.
+    discovery_config_match: Callable[[bytes], bool] | None = None
     # Model-owned normalization for explicitly saved discovery endpoints.  The
     # common discovery service supplies only the current physical IPv4 sources;
     # transport selection and model-specific routing stay in the device pack.

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from lab_control.instruments.common.coremorrow_discovery import identify_serial_family
 from lab_control.instruments.devices.definition import DeviceDefinition, DeviceDocumentation
 
 from .adapter import CoreMorrowXmtAdapter
@@ -24,6 +25,7 @@ DEFINITION = DeviceDefinition(
     capability_schema=capability_schema,
     discovery_factory=SerialDiscoveryProvider,
     identity_requires_adapter=True,
+    discovery_identity=identify_serial_family,
     management_surface=True,
     monitoring_surface=False,
 )

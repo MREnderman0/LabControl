@@ -73,6 +73,7 @@
 | Microchip 53100A | `microchip.53100a` | USB：TimeLab 驱动与项目托管 TSERVE64；也支持已有外部 TSERVE | [卡片](devices/measurement-analyzers/phase-noise-53100a.md) |
 | Joinwit JW8105 | `joinwit.jw8105` | RS232；RJ45 选件待核对 | [卡片](devices/measurement-analyzers/joinwit-jw8105.md) |
 | 芯明天 XMT（完整型号待核） | `coremorrow.xmt` | USB 串口 / VISA ASRL；COM 参数由现场配置指定 | [卡片](devices/power-supplies/coremorrow-xmt.md) |
+| 芯明天 E70.D3S-L 压电控制器 | `coremorrow.e70_d3s_l` | USB 串口 / VISA ASRL，9600 baud、8N1 | [卡片](devices/power-supplies/coremorrow-e70-d3s-l.md) |
 | RIGOL M300 | `rigol.m300` | LAN / USB VISA；优先 PyVISA | [卡片](devices/measurement-analyzers/rigol-m300.md) |
 | 盘古 KT616R | `pangu.kt616r` | 以太网 / Modbus TCP | [卡片](devices/measurement-analyzers/pangu-kt616r.md) |
 | K+K FXE / FXE2 | `kplusk.fxe` | Ethernet（FXE2 使用 DHCP，已登记身份随租约更新地址） | [卡片](devices/measurement-analyzers/kplusk-fxe.md) |

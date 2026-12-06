@@ -31,6 +31,11 @@ OPERATION_LABELS = dict(
     line.split("=", 1)
     for line in """
 input_raw=输入寄存器原始值
+angle=目标角度
+measured_angle=实际角度
+loop_mode=开闭环模式
+input_source=控制输入来源
+device_config=设备配置
 waveform=波形
 control_state=控制状态
 connect_generator_channel=连接信号源通道

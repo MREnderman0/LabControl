@@ -26100,6 +26100,272 @@
       ]
     },
     {
+      "adapter_id": "coremorrow.e70_d3s_l",
+      "model": "芯明天 E70.D3S-L 压电控制器",
+      "category": "power_supply",
+      "control_page": "设备管理 / 电源",
+      "channels": [
+        1,
+        2,
+        3
+      ],
+      "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+      "revision": "E70.D3S-L / vendor SDK 25.09.26; firmware 3.6.46 wire verification",
+      "acquisition": "",
+      "metric_profiles": [],
+      "channel_limits": {},
+      "hardware_passed": false,
+      "operations": [
+        {
+          "name": "angle",
+          "parameters": {
+            "value": {
+              "kind": "number",
+              "unit": "mrad",
+              "minimum": 0,
+              "maximum": 10,
+              "choices": [],
+              "required": true,
+              "range_source": "model",
+              "resolution": null
+            }
+          },
+          "readable": false,
+          "writable": true,
+          "requires_confirmation": true,
+          "channel_scoped": true,
+          "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+          "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+          "verification": "documented_pending_hardware",
+          "option": "",
+          "available": true,
+          "reason": "",
+          "partial_update": "none",
+          "implementation": "implemented",
+          "schema_tested": true,
+          "protocol_fixture_tested": false,
+          "hardware_passed": false,
+          "ui_label": "目标角度",
+          "ui_location": "",
+          "wire_templates": {
+            "select": [],
+            "writes": [],
+            "query": "",
+            "custom_encoder": true
+          }
+        },
+        {
+          "name": "voltage",
+          "parameters": {
+            "value": {
+              "kind": "number",
+              "unit": "V",
+              "minimum": 0,
+              "maximum": 120,
+              "choices": [],
+              "required": true,
+              "range_source": "model",
+              "resolution": null
+            }
+          },
+          "readable": false,
+          "writable": true,
+          "requires_confirmation": true,
+          "channel_scoped": true,
+          "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+          "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+          "verification": "documented_pending_hardware",
+          "option": "",
+          "available": true,
+          "reason": "",
+          "partial_update": "none",
+          "implementation": "implemented",
+          "schema_tested": true,
+          "protocol_fixture_tested": false,
+          "hardware_passed": false,
+          "ui_label": "电压设定",
+          "ui_location": "",
+          "wire_templates": {
+            "select": [],
+            "writes": [],
+            "query": "",
+            "custom_encoder": true
+          }
+        },
+        {
+          "name": "measured_angle",
+          "parameters": {
+            "value": {
+              "kind": "number",
+              "unit": "mrad",
+              "minimum": 0,
+              "maximum": 10,
+              "choices": [],
+              "required": true,
+              "range_source": "model",
+              "resolution": null
+            }
+          },
+          "readable": true,
+          "writable": false,
+          "requires_confirmation": false,
+          "channel_scoped": true,
+          "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+          "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+          "verification": "documented_pending_hardware",
+          "option": "",
+          "available": true,
+          "reason": "",
+          "partial_update": "none",
+          "implementation": "implemented",
+          "schema_tested": true,
+          "protocol_fixture_tested": true,
+          "hardware_passed": false,
+          "ui_label": "实际角度",
+          "ui_location": "",
+          "wire_templates": {
+            "select": [],
+            "writes": [],
+            "query": "",
+            "custom_encoder": false
+          }
+        },
+        {
+          "name": "measured_voltage",
+          "parameters": {
+            "value": {
+              "kind": "number",
+              "unit": "V",
+              "minimum": 0,
+              "maximum": 120,
+              "choices": [],
+              "required": true,
+              "range_source": "model",
+              "resolution": null
+            }
+          },
+          "readable": true,
+          "writable": false,
+          "requires_confirmation": false,
+          "channel_scoped": true,
+          "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+          "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+          "verification": "documented_pending_hardware",
+          "option": "",
+          "available": true,
+          "reason": "",
+          "partial_update": "none",
+          "implementation": "implemented",
+          "schema_tested": true,
+          "protocol_fixture_tested": false,
+          "hardware_passed": false,
+          "ui_label": "实测电压",
+          "ui_location": "",
+          "wire_templates": {
+            "select": [],
+            "writes": [],
+            "query": "",
+            "custom_encoder": false
+          }
+        },
+        {
+          "name": "loop_mode",
+          "parameters": {
+            "value": {
+              "kind": "enum",
+              "unit": "",
+              "minimum": null,
+              "maximum": null,
+              "choices": [
+                "OPEN",
+                "CLOSED"
+              ],
+              "required": true,
+              "range_source": "model",
+              "resolution": null
+            }
+          },
+          "readable": true,
+          "writable": true,
+          "requires_confirmation": true,
+          "channel_scoped": true,
+          "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+          "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+          "verification": "documented_pending_hardware",
+          "option": "",
+          "available": true,
+          "reason": "",
+          "partial_update": "none",
+          "implementation": "implemented",
+          "schema_tested": true,
+          "protocol_fixture_tested": false,
+          "hardware_passed": false,
+          "ui_label": "开闭环模式",
+          "ui_location": "",
+          "wire_templates": {
+            "select": [],
+            "writes": [],
+            "query": "",
+            "custom_encoder": true
+          }
+        },
+        {
+          "name": "input_source",
+          "parameters": {},
+          "readable": true,
+          "writable": false,
+          "requires_confirmation": false,
+          "channel_scoped": true,
+          "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+          "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+          "verification": "documented_pending_hardware",
+          "option": "",
+          "available": true,
+          "reason": "",
+          "partial_update": "none",
+          "implementation": "implemented",
+          "schema_tested": true,
+          "protocol_fixture_tested": false,
+          "hardware_passed": false,
+          "ui_label": "控制输入来源",
+          "ui_location": "",
+          "wire_templates": {
+            "select": [],
+            "writes": [],
+            "query": "",
+            "custom_encoder": false
+          }
+        },
+        {
+          "name": "device_config",
+          "parameters": {},
+          "readable": true,
+          "writable": false,
+          "requires_confirmation": false,
+          "channel_scoped": false,
+          "source": "https://www.coremorrow.com/TEST-RECORD/E70-PiezoControllerxin.pdf",
+          "section": "Vendor SDK 25.09.26 + firmware 3.6.46 binary replies",
+          "verification": "documented_pending_hardware",
+          "option": "",
+          "available": true,
+          "reason": "",
+          "partial_update": "none",
+          "implementation": "implemented",
+          "schema_tested": true,
+          "protocol_fixture_tested": false,
+          "hardware_passed": false,
+          "ui_label": "设备配置",
+          "ui_location": "",
+          "wire_templates": {
+            "select": [],
+            "writes": [],
+            "query": "",
+            "custom_encoder": false
+          }
+        }
+      ]
+    },
+    {
       "adapter_id": "rigol.m300",
       "model": "RIGOL M300",
       "category": "multimeter",

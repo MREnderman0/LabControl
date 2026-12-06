@@ -56,6 +56,50 @@ def edit(qtbot, page, channel, name, value):
     return editor, field
 
 
+@pytest.mark.parametrize("size", [(1280, 760), (1440, 900)])
+def test_mode_controlled_cards_align_and_switch_back_to_supply(power, qtbot, size):
+    from lab_control.instruments.devices.coremorrow_e70_d3s_l import E70Adapter
+    from lab_control.instruments.devices.coremorrow_e70_d3s_l.profile import profile
+    from lab_control.instruments.devices.coremorrow_e70_d3s_l.tests.peer import Peer
+
+    window, page, runtime, supply, _ = power
+    runtime.sessions.factory = lambda config: E70Adapter(Peer(), profile(), config)
+    key = runtime.add(ConnectionConfig("mock://mode-controlled", "coremorrow.e70_d3s_l", "mock"))
+    runtime.connect(key).result(5)
+    window.controller.poll()
+    page.selector.select(key)
+    window.resize(*size)
+    qtbot.wait(100)
+    panels = list(page.panels.values())
+    assert len(panels) == 3
+
+    def aligned():
+        boxes = [p.geometry() for p in panels]
+        assert len({b.top() for b in boxes}) == len({b.height() for b in boxes}) == 1
+        assert max(b.width() for b in boxes) - min(b.width() for b in boxes) <= 1
+        assert all(a.right() < b.left() for a, b in zip(boxes, boxes[1:]))
+        assert page.scroll_area.horizontalScrollBar().maximum() == 0
+        for part in ("readout", "foot"):
+            widgets = [getattr(p, part) for p in panels]
+            assert len({w.mapTo(page, w.rect().topLeft()).y() for w in widgets}) == 1
+        assert panels[0].field.y() == panels[1].field.y()
+        assert panels[0].send.y() == panels[1].send.y()
+
+    aligned()
+    assert panels[2].field is None and panels[2].send.isHidden()
+    panels[0].field.input.setText("99999")
+    panels[0].validate_draft()
+    qtbot.wait(50)
+    aligned()
+    assert not panels[0].send.isEnabled()
+    page.selector.select(supply)
+    qtbot.wait(50)
+    assert page.channel_group is None
+    assert len(page.panels) == 4
+    assert page.panels[1].y() == page.panels[2].y()
+    assert page.panels[3].y() > page.panels[1].y()
+
+
 def test_grid_auto_reads_draft_protection_measurement_and_channel_apply(power, qtbot, monkeypatch):
     window, page, runtime, key, adapter = power
     assert list(page.panels) == [1, 2, 3, 4]

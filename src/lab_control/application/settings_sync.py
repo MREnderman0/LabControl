@@ -18,7 +18,17 @@ from lab_control.domain.readback import usable_reading
 from lab_control.domain.spectrum import SETTINGS as SPECTRUM_SETTINGS
 
 BASE = ("output", "waveform", "frequency", "power", "amplitude", "offset")
-POWER_BASE = ("all_outputs", "output", "voltage", "current", "measured_voltage", "measured_current")
+POWER_BASE = (
+    "all_outputs",
+    "output",
+    "voltage",
+    "current",
+    "measured_voltage",
+    "measured_current",
+    "measured_angle",
+    "loop_mode",
+    "input_source",
+)
 Key = tuple[int, str]
 
 

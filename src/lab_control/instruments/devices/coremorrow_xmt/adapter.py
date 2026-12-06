@@ -162,6 +162,10 @@ class CoreMorrowXmtAdapter(ScpiAdapter):
                 self.identity = identity
                 return identity
         frame = self._query(READ_POWER_CONFIG_COMMAND)
+        from lab_control.instruments.common.coremorrow_discovery import specific_definition
+
+        if specific_definition(frame.payload) is not None:
+            raise ValidationError("此配置需要独立型号适配器，请重新扫描并选择完整型号")
         self.power_config = parse_power_config(frame)
         channel_count = self.power_config["channel_count"]
         if not isinstance(channel_count, int):

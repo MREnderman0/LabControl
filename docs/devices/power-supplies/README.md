@@ -11,4 +11,5 @@
 | ITECH IT6322 | RS-232 / 已安装 USB 或 GPIB 接口 | [型号说明](it6322.md) |
 | GW Instek GPD-4303S | USB 虚拟串口；优先 PyVISA ASRL，9600 baud / 8N1 / LF | [型号说明](gpd-4303s.md) |
 | 芯明天 XMT（完整型号待核） | USB 串口 / VISA ASRL；COM 参数由现场配置指定 | [型号说明](coremorrow-xmt.md) |
+| 芯明天 E70.D3S-L 压电控制器 | USB 串口 / VISA ASRL，9600 baud、8N1 | [型号说明](coremorrow-e70-d3s-l.md) |
 | PSW160 | 未注册，待补资料 | [待补卡片](psw160.md) |

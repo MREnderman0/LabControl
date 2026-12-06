@@ -25,6 +25,7 @@ from lab_control.domain.instruments import DeviceCommand, Quality
 from lab_control.domain.readback import boolean_value
 from lab_control.ui.controller import WorkspaceController
 from lab_control.ui.kit.numeric import ReadingLabel, number_text
+from lab_control.ui.pages.device_control.mode_controlled_power import ModeControlledChannel
 from lab_control.ui.pages.device_control.signal_source import ParameterGroup, newer_token
 from lab_control.ui.widgets.device_selector import DeviceSelector
 
@@ -312,7 +313,8 @@ class PowerSupplyPage(QWidget):
         self.controller = controller
         self.device_id = ""
         self.mode = controller.mode
-        self.panels: dict[int, PowerChannel] = {}
+        self.panels: dict[int, PowerChannel | ModeControlledChannel] = {}
+        self.channel_group: QWidget | None = None
         self.output: PowerOutput | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)  # Two channel columns must fit a 1024 px work area.
@@ -357,6 +359,11 @@ class PowerSupplyPage(QWidget):
             panel.hide()
             panel.deleteLater()
         self.panels.clear()
+        if self.channel_group:
+            self.grid.removeWidget(self.channel_group)
+            self.channel_group.hide()
+            self.channel_group.deleteLater()
+            self.channel_group = None
         if self.output:
             self.header.removeWidget(self.output)
             self.output.hide()
@@ -366,11 +373,27 @@ class PowerSupplyPage(QWidget):
         if device_id:
             schema = self.controller.capabilities(device_id)
             declared = self.controller.declared_capabilities(device_id)
+            mode_controlled = {"angle", "loop_mode"} <= {c.name for c in declared.operations}
+            if mode_controlled:
+                self.channel_group = QWidget(self.body)
+                channels = QGridLayout(self.channel_group)
+                channels.setContentsMargins(0, 0, 0, 0)
+                channels.setSpacing(self.grid.spacing())
+                for column in range(3):
+                    channels.setColumnStretch(column, 1)
+                self.grid.addWidget(self.channel_group, 0, 0, 1, 2, Qt.AlignmentFlag.AlignTop)
             master = any(c.name == "all_outputs" and c.writable for c in declared.operations)
             if master:
                 self.output = PowerOutput(self.controller, device_id, "all_outputs", 1, self)
                 self.header.addWidget(self.output)
             for index, channel in enumerate(schema.channels):
+                if mode_controlled:
+                    mode_panel = ModeControlledChannel(
+                        self.controller, device_id, channel, self.channel_group
+                    )
+                    self.panels[channel] = mode_panel
+                    channels.addWidget(mode_panel, index // 3, index % 3)
+                    continue
                 channel_output = not master and any(c.name == "output" for c in schema.operations)
                 panel = PowerChannel(
                     self.controller, device_id, channel, channel_output=channel_output, parent=self.body

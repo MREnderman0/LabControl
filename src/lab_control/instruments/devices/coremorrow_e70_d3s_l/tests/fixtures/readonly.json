@@ -1,0 +1,278 @@
+{
+  "source": "sanitized real read-only replies; 2026-12-06; SDK 25.09.26",
+  "queries": [
+    {
+      "b3": 78,
+      "channel": null,
+      "status": "passed",
+      "payload": "1a",
+      "raw": "aa 01 07 4e 00 1a f8"
+    },
+    {
+      "b3": 80,
+      "channel": null,
+      "status": "passed",
+      "payload": "00 03 03 06 2e 17 58 00 00 64 64 58 58 58 58 52 0a 10 10 ff ff ff ff ff ff ff cf ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 00 01 00 58",
+      "raw": "aa 01 3d 50 00 00 03 03 06 2e 17 58 00 00 64 64 58 58 58 58 52 0a 10 10 ff ff ff ff ff ff ff cf ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 00 01 00 58 90"
+    },
+    {
+      "b3": 82,
+      "channel": null,
+      "status": "passed",
+      "payload": "20 53 a5 00 25 03 01 01 00",
+      "raw": "aa 01 0f 52 00 20 53 a5 00 25 03 01 01 00 06"
+    },
+    {
+      "b3": 45,
+      "channel": null,
+      "status": "passed",
+      "payload": "54 45 53 54 2d 53 45 52 56 49 43 45 00 fd fd fd fd fd fd fd",
+      "raw": "aa 01 1a 2d 00 54 45 53 54 2d 53 45 52 56 49 43 45 00 fd fd fd fd fd fd fd 07"
+    },
+    {
+      "b3": 53,
+      "channel": null,
+      "status": "passed",
+      "payload": "00",
+      "raw": "aa 01 07 35 00 00 99"
+    },
+    {
+      "b3": 51,
+      "channel": null,
+      "status": "passed",
+      "payload": "03 00 04 08 92 00 09 25 ef 00 77 26 2e",
+      "raw": "aa 01 13 33 00 03 00 04 08 92 00 09 25 ef 00 77 26 2e aa"
+    },
+    {
+      "b3": 19,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 43",
+      "raw": "aa 01 08 13 00 00 43 f3"
+    },
+    {
+      "b3": 21,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 44",
+      "raw": "aa 01 08 15 00 00 44 f2"
+    },
+    {
+      "b3": 23,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 4f",
+      "raw": "aa 01 08 17 00 00 4f fb"
+    },
+    {
+      "b3": 25,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 00 0e 13 88",
+      "raw": "aa 01 0b 19 00 00 00 0e 13 88 2c"
+    },
+    {
+      "b3": 27,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 00 0a 00 00",
+      "raw": "aa 01 0b 1b 00 00 00 0a 00 00 b1"
+    },
+    {
+      "b3": 29,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 00 09 00 00",
+      "raw": "aa 01 0b 1d 00 00 00 09 00 00 b4"
+    },
+    {
+      "b3": 31,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 00 00 00 00",
+      "raw": "aa 01 0b 1f 00 00 00 00 00 00 bf"
+    },
+    {
+      "b3": 33,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 00 78 00 00",
+      "raw": "aa 01 0b 21 00 00 00 78 00 00 f9"
+    },
+    {
+      "b3": 35,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 00 00 00 00",
+      "raw": "aa 01 0b 23 00 00 00 00 00 00 83"
+    },
+    {
+      "b3": 5,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 00 2a 05 8a",
+      "raw": "aa 01 0b 05 00 00 00 2a 05 8a 00"
+    },
+    {
+      "b3": 6,
+      "channel": 0,
+      "status": "passed",
+      "payload": "00 00 04 08 8d",
+      "raw": "aa 01 0b 06 00 00 00 04 08 8d 27"
+    },
+    {
+      "b3": 19,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 43",
+      "raw": "aa 01 08 13 00 01 43 f2"
+    },
+    {
+      "b3": 21,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 44",
+      "raw": "aa 01 08 15 00 01 44 f3"
+    },
+    {
+      "b3": 23,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 4f",
+      "raw": "aa 01 08 17 00 01 4f fa"
+    },
+    {
+      "b3": 25,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 00 0e 13 88",
+      "raw": "aa 01 0b 19 00 01 00 0e 13 88 2d"
+    },
+    {
+      "b3": 27,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 00 0a 00 00",
+      "raw": "aa 01 0b 1b 00 01 00 0a 00 00 b0"
+    },
+    {
+      "b3": 29,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 00 09 00 00",
+      "raw": "aa 01 0b 1d 00 01 00 09 00 00 b5"
+    },
+    {
+      "b3": 31,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 00 00 00 00",
+      "raw": "aa 01 0b 1f 00 01 00 00 00 00 be"
+    },
+    {
+      "b3": 33,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 00 78 00 00",
+      "raw": "aa 01 0b 21 00 01 00 78 00 00 f8"
+    },
+    {
+      "b3": 35,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 00 00 00 00",
+      "raw": "aa 01 0b 23 00 01 00 00 00 00 82"
+    },
+    {
+      "b3": 5,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 00 6c 14 09",
+      "raw": "aa 01 0b 05 00 01 00 6c 14 09 d5"
+    },
+    {
+      "b3": 6,
+      "channel": 1,
+      "status": "passed",
+      "payload": "01 00 09 25 d2",
+      "raw": "aa 01 0b 06 00 01 00 09 25 d2 59"
+    },
+    {
+      "b3": 19,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 4f",
+      "raw": "aa 01 08 13 00 02 4f fd"
+    },
+    {
+      "b3": 21,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 44",
+      "raw": "aa 01 08 15 00 02 44 f0"
+    },
+    {
+      "b3": 23,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 4f",
+      "raw": "aa 01 08 17 00 02 4f f9"
+    },
+    {
+      "b3": 25,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 00 0e 13 88",
+      "raw": "aa 01 0b 19 00 02 00 0e 13 88 2e"
+    },
+    {
+      "b3": 27,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 00 00 00 00",
+      "raw": "aa 01 0b 1b 00 02 00 00 00 00 b9"
+    },
+    {
+      "b3": 29,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 00 09 00 00",
+      "raw": "aa 01 0b 1d 00 02 00 09 00 00 b6"
+    },
+    {
+      "b3": 31,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 00 78 00 00",
+      "raw": "aa 01 0b 1f 00 02 00 78 00 00 c5"
+    },
+    {
+      "b3": 33,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 00 78 00 00",
+      "raw": "aa 01 0b 21 00 02 00 78 00 00 fb"
+    },
+    {
+      "b3": 35,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 00 00 00 00",
+      "raw": "aa 01 0b 23 00 02 00 00 00 00 81"
+    },
+    {
+      "b3": 5,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 00 77 26 79",
+      "raw": "aa 01 0b 05 00 02 00 77 26 79 8f"
+    },
+    {
+      "b3": 6,
+      "channel": 2,
+      "status": "passed",
+      "payload": "02 00 00 00 00",
+      "raw": "aa 01 0b 06 00 02 00 00 00 00 a4"
+    }
+  ]
+}

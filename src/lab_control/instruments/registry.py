@@ -72,6 +72,8 @@ def describe_definition(
         caps = definition.capability_schema(config)
         if channel is not None and channel not in caps.channels:
             raise Unsupported(f"Invalid channel {channel}")
+        if channel is not None and definition.channel_capability_schema:
+            return definition.channel_capability_schema(config, channel)
         return caps
     if definition.profile is None or definition.adapter_type is None:
         raise Unsupported(f"No pure capability schema for {definition.adapter_id}")

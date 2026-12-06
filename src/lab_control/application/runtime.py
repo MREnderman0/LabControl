@@ -225,6 +225,13 @@ class ApplicationRuntime:
         definition = DEVICE_DEFINITIONS.get(config.adapter)
         if definition and definition.readonly_probe:
             return definition.readonly_probe(config), config.adapter
+        if definition and definition.discovery_identity:
+            transport = transport_for(config, self.visa)
+            with probe_handle(transport):
+                transport.open()
+                identity = definition.discovery_identity(transport, config)
+                recognized, adapter_id = recognized_identity(identity)
+                return recognized, adapter_id or config.adapter
         if config.adapter and (
             not candidate.safe_scpi or (definition is not None and definition.identity_requires_adapter)
         ):
