@@ -5,6 +5,7 @@
 | 型号 | 接入路线 | 文档 |
 | --- | --- | --- |
 | Thorlabs PM100D + S154C | PM100D USB；S154C 接控制台传感器接口 | [型号说明](thorlabs-pm100d-s154c.md) |
+| Thorlabs PM100D2 | USB TMC；兼容的 C 系列功率探头 | [型号说明](thorlabs-pm100d2.md) |
 | R&S ZNB3004 | LAN / USB VISA | [型号说明](rs-znb3004.md) |
 | Keysight / Agilent / HP 3458A | GPIB + USB-GPIB/LAN-GPIB 控制器 | [型号说明](keysight-3458a.md) |
 | Keithley 2701 | 以太网 / VISA SOCKET 1394 | [型号说明](keithley-2701.md) |

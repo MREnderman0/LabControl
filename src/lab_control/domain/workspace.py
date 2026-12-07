@@ -7,6 +7,7 @@ WORKSPACE_MODES = (GENERAL, *LEGACY_MODES)
 CATEGORY_LABELS = {
     "signal_generator": "信号源",
     "power_supply": "电源",
+    "motion_controller": "运动控制",
     "oscilloscope": "示波器",
     "spectrum_analyzer": "频谱仪",
     "optical_power_meter": "光功率计",

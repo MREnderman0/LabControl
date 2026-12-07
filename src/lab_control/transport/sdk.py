@@ -12,7 +12,7 @@ from lab_control.domain.instruments import DeviceError
 class VendorLibrary:
     """Typed DLL calls; no write/query emulation and no import-time driver load."""
 
-    def __init__(self, path: str, library: Any = None) -> None:
+    def __init__(self, path: str, library: Any = None, *, cdecl: bool = False) -> None:
         self.directory: Any = None
         if library is not None:
             self.library = library
@@ -23,7 +23,7 @@ class VendorLibrary:
             raise DeviceError("This DLL backend requires Windows", "driver_missing")
         try:
             self.directory = os.add_dll_directory(str(Path(path).parent))
-            self.library = ct.WinDLL(path)
+            self.library = ct.CDLL(path) if cdecl else ct.WinDLL(path)
         except OSError as exc:
             if self.directory:
                 self.directory.close()

@@ -62,7 +62,7 @@ PicoScope 6404E SDK and USB driver
 
 组件 ID：`thorlabs-opm`；版本：7.0.5320.947。
 
-PM100D optical meter SDK and driver
+PM100D / PM100D2 optical meter SDK and driver; reuse installed TLPMX 5.7.5315.905 without automatic upgrade
 
 型号专用组件（按需勾选）。
 
@@ -71,6 +71,22 @@ PM100D optical meter SDK and driver
 [来源说明](https://www.thorlabschina.cn/software-pages/OPM)
 
 大小：134596957 字节；SHA256：`d759948f643033b4951182999377f44a0763265ad977971078a75592a757154e`。
+
+验证策略：`authenticode`；分发依据：`pending`；安装验证：`pending`；目标环境验证：`pending`。
+
+## Thorlabs Kinesis C API
+
+组件 ID：`thorlabs-kinesis`；版本：1.14.59.26708。
+
+KDC101 native USB DC servo control; reuse installed Kinesis 1.14.59.26708; no driver switch or automatic upgrade
+
+型号专用组件（按需勾选）。
+
+下载材料：待登记。
+
+[来源说明](https://www.thorlabs.com/software-pages/Motion_Control)
+
+大小：None 字节；SHA256：`待核实`。
 
 验证策略：`authenticode`；分发依据：`pending`；安装验证：`pending`；目标环境验证：`pending`。
 

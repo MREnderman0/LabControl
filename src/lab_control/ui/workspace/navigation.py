@@ -16,6 +16,7 @@ from lab_control.instruments.registry import DEVICE_DEFINITIONS
 from lab_control.ui.pages.data_processing import DataProcessingPage
 from lab_control.ui.pages.device_control.coremorrow_e00 import CoreMorrowE00Page
 from lab_control.ui.pages.device_control.electronic_load import ElectronicLoadPage
+from lab_control.ui.pages.device_control.motion import MotionControlPage
 from lab_control.ui.pages.device_control.page import DeviceControlPage
 from lab_control.ui.pages.device_control.phase_noise import PhaseNoisePage
 from lab_control.ui.pages.device_control.power_supply import PowerSupplyPage
@@ -309,6 +310,8 @@ class WorkspaceNavigation:
                         if category == "signal_generator"
                         else CoreMorrowE00Page(window.controller)
                         if category == "power_supply"
+                        else MotionControlPage(window.controller)
+                        if category == "motion_controller"
                         else PhaseNoisePage(window.controller)
                         if category == "phase_noise_analyzer"
                         else ElectronicLoadPage(window.controller)
@@ -354,6 +357,7 @@ class WorkspaceNavigation:
             page,
             (
                 DeviceControlPage,
+                MotionControlPage,
                 ElectronicLoadPage,
                 MonitoringPage,
                 SpectrumMonitoringPage,

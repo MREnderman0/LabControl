@@ -123,6 +123,7 @@ def test_qualified_model_processing_profiles_are_registered():
         "siglent.sps5000x": "scalar",
         "tek.afg31252": "scalar",
         "thorlabs.pm100d": "scalar",
+        "thorlabs.pm100d2": "scalar",
     }
 
 

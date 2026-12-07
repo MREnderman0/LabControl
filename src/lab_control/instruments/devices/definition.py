@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from lab_control.domain.connections import ConnectionConfig
+from lab_control.domain.connections import ConnectionConfig, SdkResource
 from lab_control.domain.instruments import CapabilitySet, DeviceIdentity, InstrumentAdapter
 from lab_control.domain.metrics import MetricProfile
 from lab_control.domain.processing import ProcessingProfile
@@ -71,7 +71,7 @@ class DeviceDefinition:
     # Explicit, model-owned read-only acceptance entry, also usable by frozen CLI.
     readonly_check: Callable[..., dict[str, Any]] | None = None
     model: DeviceModel | None = None
-    discovery_enumerator: Callable[[ConnectionConfig], tuple[str, ...]] | None = None
+    discovery_enumerator: Callable[[ConnectionConfig], tuple[str | SdkResource, ...]] | None = None
     discovery_transports: tuple[str, ...] = ()
     # Enumeration may publish a candidate, but these transports require an
     # explicit connection before identity probing may construct an adapter.

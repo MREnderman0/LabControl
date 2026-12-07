@@ -53,6 +53,7 @@ PRIMARY_SIDEBAR_ORDER = (
     "spectrum_analyzer",
     "oscilloscope",
     "power_supply",
+    "motion_controller",
     "temperature_controller",
     "optical_power_meter",
     "signal_generator",

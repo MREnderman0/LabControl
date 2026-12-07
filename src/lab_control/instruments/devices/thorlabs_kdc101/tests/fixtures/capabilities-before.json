@@ -1,0 +1,114 @@
+{
+  "profile": null,
+  "commands": {},
+  "capabilities": {
+    "category": "motion_controller",
+    "channels": [
+      1
+    ],
+    "operations": [
+      {
+        "name": "position",
+        "parameters": {
+          "value": {
+            "kind": "number",
+            "unit": "deg",
+            "minimum": null,
+            "maximum": null,
+            "choices": [],
+            "required": false,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": true,
+        "writable": false,
+        "requires_confirmation": false,
+        "channel_scoped": false,
+        "source": "https://github.com/Thorlabs/Motion_Control_Examples/blob/main/C%2B%2B/Kinesis/KCube/KDC101/Thorlabs.MotionControl.KCube.DCServo.h",
+        "section": "CC_RequestPosition / CC_GetPositionCounter",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none",
+        "safe_stop": false
+      },
+      {
+        "name": "motion_status",
+        "parameters": {},
+        "readable": true,
+        "writable": false,
+        "requires_confirmation": false,
+        "channel_scoped": false,
+        "source": "https://github.com/Thorlabs/Motion_Control_Examples/blob/main/C%2B%2B/Kinesis/KCube/KDC101/Thorlabs.MotionControl.KCube.DCServo.h",
+        "section": "CC_RequestStatusBits",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none",
+        "safe_stop": false
+      },
+      {
+        "name": "move_absolute",
+        "parameters": {
+          "value": {
+            "kind": "number",
+            "unit": "deg",
+            "minimum": 0,
+            "maximum": 360,
+            "choices": [],
+            "required": true,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": false,
+        "writable": true,
+        "requires_confirmation": true,
+        "channel_scoped": false,
+        "source": "https://github.com/Thorlabs/Motion_Control_Examples/blob/main/C%2B%2B/Kinesis/KCube/KDC101/Thorlabs.MotionControl.KCube.DCServo.h",
+        "section": "CC_MoveToPosition",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none",
+        "safe_stop": false
+      },
+      {
+        "name": "home",
+        "parameters": {},
+        "readable": false,
+        "writable": true,
+        "requires_confirmation": true,
+        "channel_scoped": false,
+        "source": "https://github.com/Thorlabs/Motion_Control_Examples/blob/main/C%2B%2B/Kinesis/KCube/KDC101/Thorlabs.MotionControl.KCube.DCServo.h",
+        "section": "CC_Home",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none",
+        "safe_stop": false
+      },
+      {
+        "name": "stop",
+        "parameters": {},
+        "readable": false,
+        "writable": true,
+        "requires_confirmation": false,
+        "channel_scoped": false,
+        "source": "https://github.com/Thorlabs/Motion_Control_Examples/blob/main/C%2B%2B/Kinesis/KCube/KDC101/Thorlabs.MotionControl.KCube.DCServo.h",
+        "section": "CC_StopImmediate",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none",
+        "safe_stop": true
+      }
+    ]
+  }
+}

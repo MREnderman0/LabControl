@@ -94,6 +94,7 @@ CATEGORY_ICONS = {
     "load_drivers": "load",
     "signal_generator": "sine",
     "power_supply": "zap",
+    "motion_controller": "sliders",
     "oscilloscope": "scope",
     "spectrum_analyzer": "spec",
     "optical_power_meter": "target",

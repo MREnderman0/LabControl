@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from lab_control.discovery.inventory import Inventory
 
 from lab_control.discovery.types import DiscoveryCandidate
-from lab_control.domain.connections import ConnectionConfig, canonical_resource
+from lab_control.domain.connections import ConnectionConfig, SdkResource, canonical_resource
 from lab_control.transport.visa import VisaRuntime
 
 
@@ -120,27 +120,53 @@ class VendorSdkDiscoveryProvider:
                 else None
             )
             if enumerate_resources:
-                for resource in enumerate_resources(config):
+                for item in enumerate_resources(config):
+                    descriptor = {"enumeration": "vendor SDK metadata; no open"}
+                    adapter = config.adapter
+                    if isinstance(item, SdkResource):
+                        matches = [
+                            key
+                            for key, definition in DEVICE_DEFINITIONS.items()
+                            if config.transport in definition.discovery_transports
+                            and definition.model is not None
+                            and item.model.upper() in {m.upper() for m in definition.model.models}
+                            and item.manufacturer.upper()
+                            in {m.upper() for m in definition.model.manufacturer}
+                        ]
+                        if len(matches) != 1:
+                            continue
+                        adapter = matches[0]
+                        resource, serial = item.resource, item.serial
+                        descriptor.update(
+                            model=item.model, serial=item.serial, manufacturer=item.manufacturer
+                        )
+                    else:
+                        resource = item
                     parts = resource.split("::")
                     serial = (
-                        parts[3]
-                        if len(parts) >= 5 and parts[0].upper().startswith("USB")
-                        else (parts[1] if len(parts) == 2 and parts[0].upper() == "PICO" else "")
+                        item.serial
+                        if isinstance(item, SdkResource)
+                        else (
+                            parts[3]
+                            if len(parts) >= 5 and parts[0].upper().startswith("USB")
+                            else (parts[1] if len(parts) == 2 and parts[0].upper() == "PICO" else "")
+                        )
                     )
                     result.append(
                         DiscoveryCandidate(
                             config
-                            if canonical_resource(config.resource) == canonical_resource(resource)
+                            if config.adapter == adapter
+                            and canonical_resource(config.resource) == canonical_resource(resource)
                             else ConnectionConfig(
                                 resource,
-                                config.adapter,
+                                adapter,
                                 config.transport,
                                 timeout=config.timeout,
                                 sdk_path=config.sdk_path,
                                 expected_serial=serial,
                             ),
                             self.name,
-                            {"enumeration": "vendor SDK metadata; no open"},
+                            descriptor,
                         )
                     )
         return tuple(result)

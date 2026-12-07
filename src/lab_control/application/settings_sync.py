@@ -89,6 +89,7 @@ class SettingsSync:
         base = {
             "signal_generator": BASE,
             "power_supply": POWER_BASE,
+            "motion_controller": ("position", "motion_status"),
             "spectrum_analyzer": SPECTRUM_SETTINGS,
             "oscilloscope": SCOPE_SETTINGS,
         }.get(category, ())

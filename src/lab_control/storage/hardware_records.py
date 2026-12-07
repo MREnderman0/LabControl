@@ -18,6 +18,8 @@ SCHEMA_VERSION = 1
 def resource_protocol(resource: str) -> str:
     """Generic transport label; LAN protocols do not share control qualification."""
     value = resource.upper()
+    if value.startswith("KINESIS::"):
+        return "Kinesis USB"
     if value.startswith("TCPIP"):
         if value.endswith("::SOCKET"):
             return "VISA SOCKET"
@@ -94,7 +96,7 @@ def normalize(
     resource = str(report.get("resource", config.get("resource", "")))
     interface = (
         "USB"
-        if resource.upper().startswith("USB")
+        if resource.upper().startswith(("USB", "KINESIS::"))
         else "LAN"
         if resource.upper().startswith(("TCPIP", "TCP://", "VICP://"))
         else "GPIB"

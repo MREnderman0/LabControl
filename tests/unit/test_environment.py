@@ -20,7 +20,7 @@ def test_diagnostics_distinguish_architecture_symbols_and_hardware(tmp_path, mon
     monkeypatch.setattr(
         environment,
         "sdk_candidates",
-        lambda kind: {"pico": (wrong,), "tlpmx": (matching,), "pm100d": ()}[kind],
+        lambda kind: {"pico": (wrong,), "tlpmx": (matching,), "pm100d": (), "kinesis": ()}[kind],
     )
     opened = []
 

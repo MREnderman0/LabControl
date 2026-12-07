@@ -10,3 +10,4 @@
 - [频谱仪](spectrum-analyzers/README.md)
 - [测量与分析仪](measurement-analyzers/README.md)
 - [温控、负载与驱动](temperature-load-drivers/README.md)
+- [motion-controllers](motion-controllers/README.md)

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QFrame, QGridLayout, QSizePolicy, QVBoxLayout
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from lab_control.ui.kit.base import ElideLabel
 from lab_control.ui.kit.numeric import ReadingLabel
@@ -70,3 +71,54 @@ class ReadoutStrip(QFrame):
 
     def set(self, key: str, value: str, label: str | None = None) -> None:
         self.cells[key].set(value, label)
+
+
+class _FullWidthReading(ReadingLabel):
+    """Prefers the width of the full reading, so a layout only shortens it when space runs out."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        hint = super().sizeHint()
+        width = self.fontMetrics().horizontalAdvance(self.full_text) + 4
+        return QSize(width + self.contentsMargins().left() + self.contentsMargins().right(), hint.height())
+
+    def setText(self, text):  # noqa: N802
+        super().setText(text)
+        self.updateGeometry()
+
+
+class BigReadout(QWidget):
+    """Primary reading of a control card: caption, large monospaced value and its unit.
+
+    ``value`` is a width-aware ``ReadingLabel``; ``set`` keeps unchanged text untouched so
+    frequent refreshes do not relayout the card.
+    """
+
+    def __init__(self, caption: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("bigReadout")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        self.caption = ElideLabel(caption, self)
+        self.caption.setObjectName("bigReadoutCaption")
+        column.addWidget(self.caption)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self.value = _FullWidthReading("—", self)
+        self.value.setObjectName("bigReadoutValue")
+        self.value.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.unit = ElideLabel("", self)
+        self.unit.setObjectName("bigReadoutUnit")
+        row.addWidget(self.value, 0, Qt.AlignmentFlag.AlignBaseline)
+        row.addWidget(self.unit, 0, Qt.AlignmentFlag.AlignBaseline)
+        row.addStretch(1)
+        column.addLayout(row)
+
+    def set(self, value: str, unit: str | None = None, caption: str | None = None) -> None:
+        if self.value.full_text != value:
+            self.value.setText(value)
+        if unit is not None and self.unit.text() != unit:
+            self.unit.setText(unit)
+        if caption is not None and self.caption.text() != caption:
+            self.caption.setText(caption)

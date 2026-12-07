@@ -13,6 +13,8 @@ JSON 的 control_page 表示型号所在页面，不保证每项底层能力都�
 | Moku:Pro | `liquid.moku_pro` | 15 | waveform/spectrum | [型号卡片](../devices/oscilloscopes/moku-pro.md) |
 | PicoScope 6404E | `pico.6404e` | 6 | block/streaming | [型号卡片](../devices/oscilloscopes/picoscope-6404e.md) |
 | Thorlabs PM100D + S154C | `thorlabs.pm100d` | 8 | scalar | [型号卡片](../devices/measurement-analyzers/thorlabs-pm100d-s154c.md) |
+| Thorlabs PM100D2 | `thorlabs.pm100d2` | 3 | scalar | [型号卡片](../devices/measurement-analyzers/thorlabs-pm100d2.md) |
+| Thorlabs KDC101 + PRM1-Z8 | `thorlabs.kdc101` | 5 | 外部仪器测量输出 | [型号卡片](../devices/motion-controllers/thorlabs-kdc101.md) |
 | R&S RTM3004 | `rs.rtm3004` | 34 | rtm | [型号卡片](../devices/oscilloscopes/rtm3004.md) |
 | R&S RTO64 | `rs.rto64` | 16 | rto | [型号卡片](../devices/oscilloscopes/rto64.md) |
 | RIGOL DS1202Z（待确认后缀）/ DS1202Z-E | `rigol.ds1202ze` | 21 | rigol_scope | [型号卡片](../devices/oscilloscopes/rigol-ds1202z.md) |

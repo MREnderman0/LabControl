@@ -1,0 +1,8 @@
+{
+  "fixture_origin": "Native SDK peers in tests/peer.py and test_adapter.py; not a hardware transcript",
+  "adapter": "thorlabs.kdc101",
+  "operation": "move_absolute",
+  "operations": ["move_absolute", "home", "stop"],
+  "position_unit": "deg",
+  "command_completion": "acknowledged; arrival requires fresh position and motion status"
+}

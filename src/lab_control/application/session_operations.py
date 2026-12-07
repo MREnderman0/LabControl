@@ -124,9 +124,12 @@ class SessionOperations:
     ) -> Any:
         manager = self.manager
         device_id = session.device_id
+        safe_stop = manager.is_safe_stop(session, operation, argument)
+        previous_degraded = session.state == "degraded"
+        previous_error = session.last_error
         with manager.lock:
             session.background_read = False
-            if session.state in {"error", "degraded"}:
+            if session.state == "error" or (session.state == "degraded" and not safe_stop):
                 session.pending -= 1
                 if manager._controls_instrument(operation, argument):
                     session.control_pending -= 1
@@ -186,12 +189,16 @@ class SessionOperations:
             elif operation == "apply":
                 if not isinstance(argument, DeviceCommand):
                     raise TypeError("Expected DeviceCommand")
-                snapshot = manager._refresh_capabilities(session)
-                if snapshot.stale:
+                apply_snapshot = (
+                    session.capability_snapshot if safe_stop else manager._refresh_capabilities(session)
+                )
+                if apply_snapshot is None or (apply_snapshot.stale and not safe_stop):
                     raise DeviceError("Refresh instrument ranges before writing", "invalid_parameter")
-                if argument.channel not in snapshot.channels:
+                if argument.channel not in apply_snapshot.channels:
                     raise DeviceError("Invalid channel", "invalid_parameter")
-                snapshot.channels[argument.channel].get(argument.operation).validate(argument.parameters)
+                apply_snapshot.channels[argument.channel].get(argument.operation).validate(
+                    argument.parameters
+                )
                 # Even an interrupted write can change hardware. Invalidate older reads
                 # before I/O, including paths where the adapter raises instead of returning.
                 with manager.lock:
@@ -203,7 +210,7 @@ class SessionOperations:
                     result = adapter.apply(argument)
                 finally:
                     manager._refresh_capabilities(session, query=False)
-                if result.outcome == "success":
+                if result.outcome == "success" and not safe_stop:
                     try:
                         manager._refresh_capabilities(session)
                     except Exception as exc:
@@ -368,6 +375,9 @@ class SessionOperations:
                 except Exception as exc:
                     manager.audit.try_record("capability_publish_failed", device_id=device_id, error=str(exc))
             with manager.lock:
+                if safe_stop and previous_degraded:
+                    session.state = "degraded"
+                    session.last_error = session.last_error or previous_error
                 session.background_read = False
                 session.pending -= 1
                 if manager._controls_instrument(operation, argument):

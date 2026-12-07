@@ -1,0 +1,7 @@
+{
+  "fixture_origin": "Native SDK peers in tests/peer.py and test_adapter.py; not a hardware transcript",
+  "adapter": "thorlabs.pm100d2",
+  "operation": "wavelength",
+  "operations": ["wavelength", "unit"],
+  "measurement": {"quantity": "power", "unit": "W", "raw_units": ["W", "DBM"]}
+}

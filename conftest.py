@@ -38,6 +38,7 @@ def load_capability_contract():
         contract = json.loads(path.read_text(encoding="utf-8"))
         for operation in contract["capabilities"]["operations"]:
             operation.setdefault("partial_update", "none")
+            operation.setdefault("safe_stop", False)
             for parameter in operation["parameters"].values():
                 parameter.setdefault("resolution", None)
         return contract

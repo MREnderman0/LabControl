@@ -195,6 +195,7 @@ class ParameterEditor(QWidget):
             "model": "型号范围",
             "model_channel": "型号 / 通道范围",
             "instrument": "实机范围",
+            "verified_stage_profile": "配套配置",
             "experiment": "实验限制",
             "unavailable": "未确认 / 已过期",
         }.get(self.spec.range_source, self.spec.range_source)

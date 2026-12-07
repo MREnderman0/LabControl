@@ -31,6 +31,11 @@ OPERATION_LABELS = dict(
     line.split("=", 1)
     for line in """
 input_raw=输入寄存器原始值
+position=实际角度
+motion_status=运动状态
+move_absolute=目标角度
+home=回零
+stop=停止运动
 angle=目标角度
 measured_angle=实际角度
 loop_mode=开闭环模式
@@ -522,7 +527,7 @@ def data_sources(config: ConnectionConfig) -> tuple[DataSource, ...]:
             DataSource(k, {"waveform": "时域波形", "spectrum": "频谱"}.get(k, k), k)
             for k in definition.acquisition_kinds
         )
-    if category == "output_switch":
+    if category in {"output_switch", "motion_controller"}:
         return ()
     if category == "signal_generator":
         return tuple(

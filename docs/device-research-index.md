@@ -41,6 +41,8 @@
 | Moku:Pro | `liquid.moku_pro` | LAN · Moku REST 4.4 | [卡片](devices/oscilloscopes/moku-pro.md) |
 | PicoScope 6404E | `pico.6404e` | USB 3.x + ps6000a SDK | [卡片](devices/oscilloscopes/picoscope-6404e.md) |
 | Thorlabs PM100D + S154C | `thorlabs.pm100d` | PM100D USB；S154C 接控制台传感器接口 | [卡片](devices/measurement-analyzers/thorlabs-pm100d-s154c.md) |
+| Thorlabs PM100D2 | `thorlabs.pm100d2` | USB TMC；兼容的 C 系列功率探头 | [卡片](devices/measurement-analyzers/thorlabs-pm100d2.md) |
+| Thorlabs KDC101 + PRM1-Z8 | `thorlabs.kdc101` | Kinesis 原生 USB；每个串号独立单轴 | [卡片](devices/motion-controllers/thorlabs-kdc101.md) |
 | R&S RTM3004 | `rs.rtm3004` | LAN / USB VISA | [卡片](devices/oscilloscopes/rtm3004.md) |
 | R&S RTO64 | `rs.rto64` | LAN / USB VISA | [卡片](devices/oscilloscopes/rto64.md) |
 | RIGOL DS1202Z（待确认后缀）/ DS1202Z-E | `rigol.ds1202ze` | DS1202Z-E：USB / LAN VISA | [卡片](devices/oscilloscopes/rigol-ds1202z.md) |

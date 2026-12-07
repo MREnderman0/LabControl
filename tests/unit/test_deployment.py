@@ -337,7 +337,7 @@ def test_common_and_explicit_model_materials_share_concrete_closure():
     manifest = load_manifest()
     components = {c["id"]: c for c in manifest["components"]}
     common = set(default_components(manifest))
-    assert len(components) == 19 and len(common) == 9
+    assert len(components) == 20 and len(common) == 9
     assert all(components[key]["scope"] == "common" for key in common)
     assert {c["id"] for c in component_closure(["serial-interface", "gpib-interface"])} == common - {
         "msvc-runtime",

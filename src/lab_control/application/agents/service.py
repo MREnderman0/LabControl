@@ -370,16 +370,29 @@ class AgentService:
             if operation == frame_image.OPERATION and grant
             else self.runtime.sessions.capability_snapshot(device)
         )
-        if snapshot is None or snapshot.stale or channel not in snapshot.channels:
+        if snapshot is None or channel not in snapshot.channels:
             fail("设备能力不可用或已过期，请在软件内刷新", "capability_stale")
-        return snapshot.channels[channel].get(operation)
+        cap = snapshot.channels[channel].get(operation)
+        if snapshot.stale and not cap.safe_stop:
+            fail("设备能力不可用或已过期，请在软件内刷新", "capability_stale")
+        return cap
 
     def _guard(self, client, grant, device, action, *, expected=None, **scope):
         def guard(session) -> None:
             self._check(client, grant, device, action, **scope)
-            if session.control_group:
+            safe_stop = action == "apply" and self.runtime.sessions.is_safe_stop(
+                session,
+                "apply",
+                DeviceCommand(
+                    scope.get("operation", ""), scope.get("parameters", {}), scope.get("channels", (1,))[0]
+                ),
+            )
+            if session.control_group and not safe_stop:
                 fail("本地界面正在应用一组参数，请等待完成", "task_busy")
-            if expected is not None and (session.session_id, session.configuration_version) != expected:
+            if expected is not None and (
+                session.session_id != expected[0]
+                or (not safe_stop and session.configuration_version != expected[1])
+            ):
                 fail("会话或参数版本已变化，请重新读取并预览", "configuration_conflict")
 
         return guard

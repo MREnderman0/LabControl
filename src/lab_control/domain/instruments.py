@@ -158,8 +158,11 @@ class Capability:
     available: bool = True
     reason: str = ""
     partial_update: str = "none"
+    safe_stop: bool = False
 
     def __post_init__(self) -> None:
+        if self.safe_stop and (not self.writable or self.parameters or self.requires_confirmation):
+            raise ValueError("Safe stop must be a parameterless write without output authorization")
         if self.partial_update not in {"none", "native", "read_merge"}:
             raise ValueError("Invalid partial update mode")
         if self.partial_update == "read_merge" and not (self.readable and self.writable):

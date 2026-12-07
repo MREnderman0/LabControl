@@ -206,13 +206,14 @@
       "id": "thorlabs-opm",
       "scope": "model",
       "name": "Thorlabs OPM / TLPMX",
-      "purpose": "PM100D optical meter SDK and driver",
+      "purpose": "PM100D / PM100D2 optical meter SDK and driver; reuse installed TLPMX 5.7.5315.905 without automatic upgrade",
       "transports": [
         "tlpmx",
         "pm100d"
       ],
       "adapters": [
-        "thorlabs.pm100d"
+        "thorlabs.pm100d",
+        "thorlabs.pm100d2"
       ],
       "sdk": "tlpmx",
       "vendor": "Thorlabs",
@@ -278,6 +279,63 @@
       ],
       "installer_entry": "installers/thorlabs-opm/ThorlabsOPMSetup.exe",
       "size": 134596957
+    },
+    {
+      "id": "thorlabs-kinesis",
+      "scope": "model",
+      "name": "Thorlabs Kinesis C API",
+      "purpose": "KDC101 native USB DC servo control; reuse installed Kinesis 1.14.59.26708; no driver switch or automatic upgrade",
+      "transports": [
+        "kinesis"
+      ],
+      "adapters": [
+        "thorlabs.kdc101"
+      ],
+      "sdk": "kinesis",
+      "vendor": "Thorlabs",
+      "version": "1.14.59.26708",
+      "architecture": "x64",
+      "systems": [
+        "Windows 10 x64",
+        "Windows 11 x64"
+      ],
+      "source_page": "https://www.thorlabs.com/software-pages/Motion_Control",
+      "url": null,
+      "filename": null,
+      "sha256": null,
+      "signature": {
+        "policy": "authenticode",
+        "publisher": "Thorlabs",
+        "evidence": "Installed DLL checked separately in runtime hardware tests; installer signature pending"
+      },
+      "redistribution": {
+        "state": "pending",
+        "evidence": null
+      },
+      "detection": {
+        "kind": "sdk",
+        "detail": "kinesis"
+      },
+      "installation": {
+        "state": "pending",
+        "arguments": null,
+        "order": 20,
+        "success_codes": null,
+        "reboot_codes": null,
+        "requires_admin": true,
+        "reboot": "possible",
+        "evidence": "Use existing installation only. Fixed-version installer source, hash, size, license and installation acceptance remain pending; no auto-upgrade."
+      },
+      "recovery": "Preserve compatible shared drivers and user data; restore only changes owned by this application.",
+      "validation": {
+        "state": "pending",
+        "evidence": "Installed C API read-only enumeration verified; clean-machine installer/package and redistribution validation pending"
+      },
+      "dependencies": [],
+      "download_sources": [],
+      "archive_members": [],
+      "installer_entry": null,
+      "size": null
     },
     {
       "id": "ftdi-vcp",

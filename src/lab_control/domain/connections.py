@@ -11,6 +11,17 @@ from lab_control.domain.instruments import ValidationError
 
 
 @dataclass(frozen=True)
+class SdkResource:
+    """Enumeration metadata only; never a verified, opened device identity."""
+
+    resource: str
+    manufacturer: str
+    model: str
+    serial: str
+    available: bool = True
+
+
+@dataclass(frozen=True)
 class ConnectionConfig:
     resource: str
     adapter: str = ""
@@ -39,6 +50,7 @@ class ConnectionConfig:
             "vicp",
             "tlpmx",
             "pm100d",
+            "kinesis",
             "pico",
             "nidaqmx",
             "moku",

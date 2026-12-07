@@ -23,6 +23,7 @@ from lab_control.domain.instruments import (
     AcquisitionRequest,
     CapabilitySnapshot,
     ControlUpdate,
+    DeviceCommand,
     DeviceError,
     DeviceIdentity,
     InstrumentAdapter,
@@ -579,6 +580,20 @@ class SessionManager:
             future.add_done_callback(release)
             return future
 
+    def is_safe_stop(self, session: DeviceSession, operation: str, argument: Any) -> bool:
+        """Only a declared stop on the currently owned live handle can bypass stale ranges."""
+        if operation != "apply" or not isinstance(argument, DeviceCommand) or session.adapter is None:
+            return False
+        snapshot = session.capability_snapshot
+        if snapshot is None or argument.channel not in snapshot.channels:
+            return False
+        try:
+            cap = snapshot.channels[argument.channel].get(argument.operation)
+            cap.validate(argument.parameters)
+            return cap.safe_stop and self.leases.owns_resources(session.device_id)
+        except DeviceError:
+            return False
+
     def submit(
         self,
         device_id: str,
@@ -590,20 +605,30 @@ class SessionManager:
         with self.lock:
             if self._closing:
                 raise DeviceError("Session manager is closing", "runtime_closing")
-            session = self.sessions[device_id]
-            if session.closing or session.state not in {"connected", "busy"}:
+            session = self.sessions.get(device_id)
+            if session is None:
+                raise DeviceError("Session is disconnected", "disconnected")
+            safe_stop = self.is_safe_stop(session, operation, argument)
+            if session.closing or session.state not in (
+                {"connected", "busy", "degraded"} if safe_stop else {"connected", "busy"}
+            ):
                 raise DeviceError(
                     "Session is unavailable; reconnect after resolving the error", "disconnected"
                 )
             if session.stream_future and not session.stream_future.done():
                 raise DeviceError("Stop acquisition before submitting another task", "task_busy")
-            if session.controls_locked and (
-                self._controls_instrument(operation, argument)
-                or operation in {"read_settings", "refresh_capabilities", "observe"}
+            if (
+                not safe_stop
+                and session.controls_locked
+                and (
+                    self._controls_instrument(operation, argument)
+                    or operation in {"read_settings", "refresh_capabilities", "observe"}
+                )
             ):
                 raise DeviceError("采集中参数已锁定，请先停止采集或记录", "task_busy")
             if (
-                session.single_capture
+                not safe_stop
+                and session.single_capture
                 and operation != "single"
                 and self._controls_instrument(operation, argument)
             ):

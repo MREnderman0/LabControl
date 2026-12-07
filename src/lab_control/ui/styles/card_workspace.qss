@@ -267,6 +267,12 @@ QLabel#readoutLabel { color: #6e7179; font-size: 11px; }
 QLabel#readoutValue { color: #ececee; font-size: 15px; font-weight: 600; }
 QFrame#readoutCell[highlight="true"] QLabel#readoutValue { color: #f3b97c; }
 
+/* Primary card reading (kit.BigReadout). */
+QLabel#bigReadoutCaption { color: #a3a5ac; font-size: 12px; }
+QLabel#bigReadoutValue { color: #ececee; font-family: "Cascadia Mono", "Consolas", monospace; font-size: 26px; font-weight: 600; }
+QLabel#bigReadoutUnit { color: #a3a5ac; font-size: 13px; }
+QLabel#bigReadoutValue:disabled { color: #6e7179; }
+
 /* Instrument chart and parameter cards (spectrum, oscilloscope, power, optical). */
 QFrame#chartCard, QFrame#paramCard { background: #16171a; border: 1px solid #25272c; border-radius: 10px; }
 QFrame#chartCard QWidget#cardBody, QFrame#paramCard QWidget#cardBody { background: transparent; }

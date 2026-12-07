@@ -34,8 +34,9 @@ from lab_control.domain.power import power_to_watts as power_to_watts
 from lab_control.domain.power import watts_to_dbm
 from lab_control.domain.workspace import channel_label
 from lab_control.ui.controller import WorkspaceController, state_label
-from lab_control.ui.kit import Dot, EmptyState, IconButton, PageHeader, icons
+from lab_control.ui.kit import Card, Dot, EmptyState, IconButton, PageHeader, icons
 from lab_control.ui.kit.numeric import ReadingLabel, number_text
+from lab_control.ui.pages.device_control.signal_source import ParameterGroup
 from lab_control.ui.pages.monitoring.connection import refresh_reconnect_button
 from lab_control.ui.pages.monitoring.frame import (
     chart_card,
@@ -397,6 +398,7 @@ class OpticalPowerMonitoringPage(QWidget):
         self._names_key: tuple[str, str | None, int] | None = None
         self.channel_checks: dict[int, QCheckBox] = {}
         self.cards: dict[int, PowerMeterReadoutCard | PowerMeterReadoutRow] = {}
+        self.parameter_group: ParameterGroup | None = None
         stored_unit = controller.runtime.repository.load_workspace(
             "monitoring_display/optical_power_meter", {}
         )
@@ -528,6 +530,12 @@ class OpticalPowerMonitoringPage(QWidget):
         self.splitter.setStretchFactor(1, 1 if self.rolling_power else 2)
         self.splitter.setSizes([830, 352])
         layout.addWidget(self.splitter, 1)
+        self.parameter_card = Card("设备参数", self)
+        self.parameter_card.header().addStretch()
+        self.parameter_status = self.parameter_card.add_status("等待同步", "warn")
+        self.parameter_layout = self.parameter_card.body
+        self.parameter_card.hide()
+        layout.addWidget(self.parameter_card)
         if manage_selection:
             self.selector.selected.connect(self.select_device)
         controller.refreshed.connect(self.refresh)
@@ -648,6 +656,26 @@ class OpticalPowerMonitoringPage(QWidget):
         self.device_id, self.mode = device_id, "general"
         self._names_key = None
         self.controller.focus_settings(device_id)
+        self.parameter_card.hide()
+        if self.parameter_group is not None:
+            self.parameter_group.hide()
+            self.parameter_layout.removeWidget(self.parameter_group)
+            self.parameter_group.deleteLater()
+            self.parameter_group = None
+        if device_id and self.category == "optical_power_meter":
+            controls = [
+                cap
+                for cap in self.controller.capabilities(device_id).operations
+                if cap.name in {"wavelength", "unit"} and cap.readable and cap.writable
+            ]
+            if any(cap.name == "unit" for cap in controls):
+                self.parameter_group = ParameterGroup(self.controller, device_id, 1, controls, columns=2)
+                for editor in self.parameter_group.editors.values():
+                    for field in editor.editors.values():
+                        field.clamp = False
+                self.parameter_layout.addWidget(self.parameter_group)
+                self.parameter_card.show()
+                self.controller.focus_settings(device_id, tuple((1, cap.name) for cap in controls))
         self.generation += 1
         self.latest_frame = None
         self.monitoring_context_id = ""
@@ -842,6 +870,19 @@ class OpticalPowerMonitoringPage(QWidget):
 
     def refresh(self) -> None:
         device_id = self.device_id
+        if self.parameter_group is not None:
+            self.parameter_group.sync_frames()
+            health, detail = self.controller.runtime.monitoring.settings_status(
+                self.device_id, tuple((1, name) for name in self.parameter_group.editors)
+            )
+            locked = self.controller.states.get(self.device_id, {}).get("controlsLocked")
+            self.parameter_status.set_text(
+                "记录中 · 参数已锁定" if locked else "已同步" if health == "正常" else health
+            )
+            self.parameter_status.set_kind(
+                "warn" if locked else "ok" if health == "正常" else "err" if health == "同步异常" else "warn"
+            )
+            self.parameter_status.setToolTip(detail)
         self.refresh_channel_names()
         state = self.controller.states.get(device_id, {})
         task = self.controller.runtime.monitoring.snapshots().get(device_id, {})
@@ -935,7 +976,9 @@ class OpticalPowerMonitoringPage(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self.controller.focus_settings(self.device_id)
+        self.controller.focus_settings(
+            self.device_id, self.parameter_group.sync_keys() if self.parameter_group is not None else ()
+        )
         QTimer.singleShot(0, self, lambda: self.refresh_frame(self.device_id))
 
     def hideEvent(self, event) -> None:  # noqa: N802

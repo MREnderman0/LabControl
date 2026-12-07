@@ -1,0 +1,96 @@
+{
+  "profile": null,
+  "commands": {},
+  "capabilities": {
+    "category": "optical_power_meter",
+    "channels": [
+      1
+    ],
+    "operations": [
+      {
+        "name": "wavelength",
+        "parameters": {
+          "value": {
+            "kind": "number",
+            "unit": "nm",
+            "minimum": 0,
+            "maximum": null,
+            "choices": [],
+            "required": true,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": true,
+        "writable": true,
+        "requires_confirmation": false,
+        "channel_scoped": true,
+        "source": "https://media.thorlabscms.cn/globalassets/items/p/pm/pm1/pm100d2/doc-102793.pdf",
+        "section": "Wavelength; TLPMX_get/setWavelength",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none",
+        "safe_stop": false
+      },
+      {
+        "name": "unit",
+        "parameters": {
+          "value": {
+            "kind": "enum",
+            "unit": "",
+            "minimum": null,
+            "maximum": null,
+            "choices": [
+              "W",
+              "DBM"
+            ],
+            "required": true,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": true,
+        "writable": true,
+        "requires_confirmation": false,
+        "channel_scoped": true,
+        "source": "https://media.thorlabscms.cn/globalassets/items/p/pm/pm1/pm100d2/doc-102793.pdf",
+        "section": "Power units; TLPMX_get/setPowerUnit",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none",
+        "safe_stop": false
+      },
+      {
+        "name": "power",
+        "parameters": {
+          "value": {
+            "kind": "number",
+            "unit": "W",
+            "minimum": null,
+            "maximum": null,
+            "choices": [],
+            "required": false,
+            "range_source": "model",
+            "resolution": null
+          }
+        },
+        "readable": true,
+        "writable": false,
+        "requires_confirmation": false,
+        "channel_scoped": true,
+        "source": "https://media.thorlabscms.cn/globalassets/items/p/pm/pm1/pm100d2/doc-102793.pdf",
+        "section": "Power measurement",
+        "verification": "documented_pending_hardware",
+        "option": "",
+        "available": true,
+        "reason": "",
+        "partial_update": "none",
+        "safe_stop": false
+      }
+    ]
+  }
+}

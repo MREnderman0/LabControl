@@ -12,6 +12,7 @@ from lab_control.application.config import ConnectionConfig
 from lab_control.transport.sdk import VendorLibrary
 
 SDK_LIBRARIES = {
+    "kinesis": ("Thorlabs.MotionControl.KCube.DCServo.dll", ("TLI_BuildDeviceList", "CC_Open", "CC_Close")),
     "pico": ("ps6000a.dll", ("ps6000aOpenUnit", "ps6000aCloseUnit", "ps6000aEnumerateUnits")),
     "tlpmx": ("TLPMX_64.dll", ("TLPMX_init", "TLPMX_close", "TLPMX_findRsrc")),
     "pm100d": ("PM100D_64.dll", ("PM100D_init", "PM100D_close")),
@@ -30,7 +31,9 @@ def sdk_candidates(kind: str) -> tuple[Path, ...]:
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / filename
     result = [system] if system.is_file() else []
     folders = (
-        ("Pico Technology/SDK",)
+        ("Thorlabs/Kinesis",)
+        if kind == "kinesis"
+        else ("Pico Technology/SDK",)
         if kind == "pico"
         else (
             "Thorlabs/PowerMeters",

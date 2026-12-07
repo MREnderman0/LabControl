@@ -336,10 +336,10 @@ class WorkspaceController(QObject):
         group_member: bool = False,
         workspace_mode: str | None = None,
     ) -> None:
-        if device_id in self.group_devices and not group_member:
-            raise DeviceError("当前设备正在应用一组参数", "task_busy")
         self.ensure_applicable(device_id, workspace_mode=workspace_mode)
         cap = self.capabilities(device_id, command.channel).get(command.operation)
+        if device_id in self.group_devices and not group_member and not cap.safe_stop:
+            raise DeviceError("当前设备正在应用一组参数", "task_busy")
         cap.validate(command.parameters)
         self.watch(self.runtime.monitoring.apply(device_id, command), callback, on_error)
 

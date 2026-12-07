@@ -7,6 +7,7 @@ from lab_control.application.catalog import instrument_categories, instrument_ca
 CATEGORIES = {
     "signal_generator": "信号源",
     "power_supply": "电源",
+    "motion_controller": "运动控制",
     "oscilloscope": "示波器",
     "spectrum_analyzer": "频谱仪",
     "temperature_controller": "温控设备",
@@ -18,6 +19,7 @@ CATEGORIES = {
 CATEGORY_DESCRIPTIONS = {
     "signal_generator": "频率、幅度和输出状态",
     "power_supply": "电压、电流与通道状态",
+    "motion_controller": "绝对角度、回零与运动停止",
     "oscilloscope": "波形、触发和采样配置",
     "spectrum_analyzer": "频率范围、RBW 与轨迹",
     "temperature_controller": "温度读回与稳定状态",

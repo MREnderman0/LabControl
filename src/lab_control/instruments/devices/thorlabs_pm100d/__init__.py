@@ -8,8 +8,9 @@ from lab_control.domain.optical_power_metrics import (
 )
 from lab_control.domain.processing import ProcessingProfile
 from lab_control.instruments.devices.definition import DeviceDefinition, DeviceDocumentation, DeviceModel
+from lab_control.transport.tlpm import enumerate_tlpmx
 
-from .adapter import SOURCE, PowerMeterAdapter, enumerate_tlpmx
+from .adapter import SOURCE, PowerMeterAdapter
 
 
 def create_adapter(config):

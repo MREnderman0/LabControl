@@ -265,6 +265,29 @@ class ParameterGroup(QFrame):
             and name not in self.context_hidden
         )
 
+    def sync_frames(self) -> None:
+        """Consume public readback frames for category pages without a channel panel."""
+        from lab_control.application.settings_sync import SettingsSync
+
+        state = self.controller.states.get(self.device_id, {})
+        frames = self.controller.runtime.sessions.readback_frames(self.device_id)
+        for name, editor in self.editors.items():
+            frame = frames.get((editor.channel, name))
+            health, _ = self.controller.runtime.monitoring.settings_status(
+                self.device_id, ((editor.channel, name),)
+            )
+            if not frame or not SettingsSync.current(frame, state) or health != "正常":
+                editor._reading_valid = False
+                editor.render_auto_reading()
+                continue
+            token = (frame.session_id, frame.configuration_version, frame.sequence)
+            if newer_token(token, editor.sync_token):
+                editor.sync_token = token
+                editor.show_reading(frame.reading)
+            editor.reconcile_reading()
+        self.refresh()
+        self.update_row_heights()
+
     def read(self) -> None:
         self.controller.runtime.monitoring.refresh_settings(self.device_id)
 

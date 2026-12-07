@@ -71,7 +71,8 @@ def test_jw8105_all_channel_monitoring_records_and_filters(qapp, qtbot, tmp_path
         assert window.current_module == "仪器测控"
         assert runtime.monitoring.settings_sync.focus == device
         assert runtime.monitoring.settings_sync.advanced == ()
-        assert not hasattr(page, "parameter_card")
+        assert not page.parameter_card.isVisible()
+        assert page.parameter_group is None
         assert set(page.channel_checks) == set(range(1, 17))
         assert all(check.isChecked() for check in page.channel_checks.values())
         assert page.start_button.isEnabled()
