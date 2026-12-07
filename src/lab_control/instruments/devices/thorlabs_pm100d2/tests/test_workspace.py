@@ -110,3 +110,36 @@ def test_hardware_recording_entry_checks_desktop_and_mcp_replay(qapp, tmp_path):
         assert set(stages) == {"desktop_recording", "mcp_recording"}
         assert all(s["evidence"]["replayed_frames"] >= 1 for s in stages.values())
         assert not peer.writes
+
+
+def test_single_channel_meter_has_no_participation_switch_and_always_starts(qapp, qtbot, tmp_path):
+    from lab_control.ui.kit.controls import Switch
+    from lab_control.ui.pages.monitoring.optical_power_readout import PowerMeterHeroReadout
+
+    qapp.setStyleSheet(load_stylesheet())
+    runtime = ApplicationRuntime(root=tmp_path, hardware=False)
+    peer = Peer()
+    runtime.sessions.factory = lambda c: PowerMeterAdapter(c, peer)
+    key = runtime.add(ConnectionConfig("mock://pm100d2", "thorlabs.pm100d2", "mock"))
+    # A choice saved by the old switch must not leave the lone channel unmonitored.
+    runtime.repository.save_workspace("monitoring_channels/optical_power_meter", {f"device:{key}": []})
+    runtime.connect(key).result(5)
+    window = RealWindow(runtime)
+    qtbot.addWidget(window)
+    window.show()
+    window.navigate("仪器测控", "optical_power_meter", key)
+    page = window.stack.currentWidget()
+    assert isinstance(page, OpticalPowerMonitoringPage)
+    try:
+        hero = page.cards[1]
+        assert isinstance(hero, PowerMeterHeroReadout)
+        assert not hero.findChildren(Switch) and not hero.check.isVisible()
+        assert page.channels() == (1,)
+        page.refresh()
+        assert page.start_button.isEnabled()
+    finally:
+        window.timer.stop()
+        window.controller.close()
+        runtime.close()
+        window.closing = True
+        window.bridge.worker.shutdown()

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from lab_control.ui.kit import (
+    BigReadout,
     Card,
     DeviceChips,
     Dot,
@@ -35,6 +36,7 @@ from lab_control.ui.kit import (
     IconTile,
     NavButton,
     Pill,
+    RangeBar,
     ReadoutStrip,
     SearchBox,
     Section,
@@ -79,7 +81,9 @@ def _row(*widgets: QWidget, stretch: bool = True) -> QHBoxLayout:
     return row
 
 
-def _field(value: str, unit: str | None, *, state: str = "") -> FieldBox:
+def _field(
+    value: str, unit: str | None, *, state: str = "", fixed: bool = False, width: int | None = 200
+) -> FieldBox:
     box = FieldBox()
     edit = QLineEdit(value)
     edit.setObjectName("sourceValue")
@@ -87,12 +91,17 @@ def _field(value: str, unit: str | None, *, state: str = "") -> FieldBox:
     if unit:
         combo = WorkspaceComboBox()
         combo.setProperty("fieldUnit", True)
-        combo.addItems([unit, "kHz", "Hz"])
-        combo.fit_contents(56)
+        combo.addItems([unit] if fixed else [unit, "kHz", "Hz"])
+        if fixed:
+            # A single unit is a suffix (ParameterEditor does the same).
+            combo.setProperty("fixedUnit", True)
+            combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        combo.fit_contents(32 if fixed else 56)
         box.add(combo)
     if state:
         box.set_state(state, True)
-    box.setFixedWidth(200)
+    if width:
+        box.setFixedWidth(width)
     return box
 
 
@@ -167,7 +176,7 @@ def build() -> QWidget:
 
     inputs = Card("输入")
     inputs.body.addLayout(_row(_field("1.000", "MHz"), _field("2", "MHz", state="dirty")))
-    inputs.body.addLayout(_row(_field("-10", "dBm", state="error"), _field("0.25", None)))
+    inputs.body.addLayout(_row(_field("-10", "dBm", state="error", fixed=True), _field("0.25", None)))
     on = Switch("自动")
     on.setChecked(True)
     inputs.body.addLayout(_row(Switch("通道开启"), on))
@@ -232,15 +241,66 @@ def build() -> QWidget:
     panel.header().addStretch(1)
     panel.header().addWidget(button("刷新参数", "ghost", "refresh", "sm"))
     section = Section("频率")
-    section.layout_.addLayout(_row(_field("0", "Hz"), _field("2", "MHz")))
+    section.layout_.addLayout(
+        _row(_field("0", "Hz", width=None), _field("2", "MHz", width=None), stretch=False)
+    )
     panel.body.addWidget(section)
     last = Section("提示", last=True)
     last.layout_.addWidget(Hint("拖动预览 · 松手写入仪器 · 也可直接拖动图上的 0 V 与 T 标签"))
     panel.body.addWidget(last)
+    # Sections keep their natural height; a taller neighbour card leaves room below them.
+    panel.body.addStretch(1)
     foot = panel.footer()
     foot.addWidget(button("自动设置", "", "wand"), 1)
     foot.addWidget(button("应用修改", "primary"), 1)
     grid.addWidget(panel, 2, 1)
+
+    def channel_card(channel: int, title: str) -> tuple[Card, BigReadout, RangeBar, Segmented]:
+        card = Card(title, spacing=12)
+        card.header().insertWidget(0, Dot(tk.channel_color(channel)))
+        card.header().addStretch(1)
+        reading = BigReadout("实际角度")
+        bar = RangeBar(tk.channel_color(channel))
+        bar.set_range(0, 10, "mrad")
+        mode = Segmented([("闭环 · 角度", "CLOSED"), ("开环 · 电压", "OPEN")])
+        card.body.addWidget(reading)
+        card.body.addWidget(bar)
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(label("控制模式", "muted"))
+        mode_row.addStretch(1)
+        mode_row.addWidget(mode)
+        card.body.addLayout(mode_row)
+        return card, reading, bar, mode
+
+    control, reading, bar, mode = channel_card(1, "CH1 · 控制通道卡")
+    control.add_status("已同步", "ok")
+    reading.set("4.2189", "mrad")
+    bar.set_value(4.2189)
+    bar.set_target(6.5)
+    control.body.addWidget(_field("6.5", "mrad", state="dirty", fixed=True))
+    receipt = QLabel("本会话目标 4.219 mrad · 17:57:09")
+    receipt.setObjectName("cardMeta")
+    control.footer().addWidget(receipt, 1)
+    control.footer().addWidget(button("应用", "primary"))
+    grid.addWidget(control, 3, 0)
+
+    unknown, reading, bar, mode = channel_card(2, "CH2 · 未知与越界")
+    unknown.add_status("同步异常", "err")
+    reading.set("—", "mrad")
+    bar.set_target(10.4)
+    mode.clear_current()
+    mode.setEnabled(False)
+    unknown.body.addWidget(_field("10.4", "mrad", state="error", fixed=True))
+    note = QLabel("写入结果未知，未自动重发；请检查连接并重新读取状态。")
+    note.setObjectName("cardNote")
+    note.setProperty("kind", "err")
+    note.setWordWrap(True)
+    unknown.body.addWidget(note)
+    blocked = button("应用", "primary")
+    blocked.setEnabled(False)
+    unknown.footer().addStretch(1)
+    unknown.footer().addWidget(blocked)
+    grid.addWidget(unknown, 3, 1)
 
     empty = EmptyState("还没有监视预设", "点击“新建”，把需要盯着的通道放进一个预设", "inbox")
     empty.action_row.addWidget(button("新建预设", "primary", "plus"))
@@ -263,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     scroll.setWindowTitle("LabControl · 组件库")
     scroll.setWidgetResizable(True)
     scroll.setWidget(build())
-    scroll.resize(1180, 1040)
+    scroll.resize(1180, 1440)
     if argv:
         scroll.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         scroll.show()

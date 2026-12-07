@@ -44,7 +44,11 @@ from lab_control.ui.pages.monitoring.frame import (
     run_button,
     show_state,
 )
-from lab_control.ui.pages.monitoring.optical_power_readout import PowerMeterReadoutRow, readout_header
+from lab_control.ui.pages.monitoring.optical_power_readout import (
+    PowerMeterHeroReadout,
+    PowerMeterReadoutRow,
+    readout_header,
+)
 from lab_control.ui.pages.monitoring.power_plot import CHANNEL_COLORS
 from lab_control.ui.pages.monitoring.recording_state import (
     RecordingButton,
@@ -162,6 +166,9 @@ class OpticalPowerPlot(QWidget):
             return False
         watts: dict[int, float] = {}
         for measurement in wanted:
+            if measurement.channel_overload:
+                watts[measurement.channel] = math.nan  # Break this curve at the missing sample.
+                continue
             raw = _scalar(measurement.values)
             value = self.display_value(raw, measurement.unit) if raw is not None else None
             if value is None:
@@ -193,7 +200,7 @@ class OpticalPowerPlot(QWidget):
                     x - self.time_origin,
                     y,
                     connect="finite",
-                    symbol="o" if len(x) == 1 else None,
+                    symbol="o" if len(x) == 1 and math.isfinite(y[0]) else None,
                     symbolSize=5,
                 )
             self.curves[channel].setVisible(channel in self.channels)
@@ -461,6 +468,10 @@ class OpticalPowerMonitoringPage(QWidget):
         self.fit_button.clicked.connect(self._fit)
         title_row.addWidget(self.fit_button)
         chart_layout.addLayout(title_row)
+        # Single-channel meters show their reading here, above the trend (PowerMeterHeroReadout).
+        self.hero_slot = QVBoxLayout()
+        self.hero_slot.setContentsMargins(0, 0, 0, 0)
+        chart_layout.addLayout(self.hero_slot)
         run_button(self.start_button)
         header.add_right(self.record_button)
         self.plot = self.plot_type()
@@ -525,17 +536,34 @@ class OpticalPowerMonitoringPage(QWidget):
         self.readout_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.readout_scroll.viewport().installEventFilter(self)
         target_right_layout.addWidget(self.readout_scroll, 1)
-        self.splitter.addWidget(right)
+        self.readout_panel = right
+        self.side_layout: QVBoxLayout | None = None
+        if self.rolling_power:
+            # Right column: the channel list (multi-channel meters) above the device parameter
+            # card. Subclasses keep the list itself as the splitter's second widget.
+            self.side = QWidget()
+            self.side_layout = QVBoxLayout(self.side)
+            self.side_layout.setContentsMargins(0, 0, 0, 0)
+            self.side_layout.setSpacing(12)
+            self.side_layout.addWidget(right, 1)
+            self.splitter.addWidget(self.side)
+        else:
+            self.side = right
+            self.splitter.addWidget(right)
         self.splitter.setStretchFactor(0, 3)
         self.splitter.setStretchFactor(1, 1 if self.rolling_power else 2)
         self.splitter.setSizes([830, 352])
         layout.addWidget(self.splitter, 1)
-        self.parameter_card = Card("设备参数", self)
+        self.parameter_card = Card("设备参数", self, padding=4)
+        self.parameter_card.setMinimumWidth(300)
         self.parameter_card.header().addStretch()
         self.parameter_status = self.parameter_card.add_status("等待同步", "warn")
         self.parameter_layout = self.parameter_card.body
         self.parameter_card.hide()
-        layout.addWidget(self.parameter_card)
+        if self.side_layout is not None:
+            self.side_layout.addWidget(self.parameter_card, 1)
+        else:
+            layout.addWidget(self.parameter_card)
         if manage_selection:
             self.selector.selected.connect(self.select_device)
         controller.refreshed.connect(self.refresh)
@@ -604,7 +632,7 @@ class OpticalPowerMonitoringPage(QWidget):
 
     def _apply_power_columns(self, widths):
         for card in self.cards.values():
-            if isinstance(card, PowerMeterReadoutRow):
+            if isinstance(card, PowerMeterReadoutRow) and not isinstance(card, PowerMeterHeroReadout):
                 layout = card.layout()
                 assert isinstance(layout, QHBoxLayout)
                 for i, width in enumerate(widths, 1):
@@ -614,7 +642,8 @@ class OpticalPowerMonitoringPage(QWidget):
         if self.rolling_power:
             self._apply_power_columns(self.power_header.weights)
             for index, (channel, card) in enumerate(sorted(self.cards.items())):
-                self.readout_grid.addWidget(card, index, 0)
+                if not isinstance(card, PowerMeterHeroReadout):
+                    self.readout_grid.addWidget(card, index, 0)
                 card.show()
                 if isinstance(card, PowerMeterReadoutRow):
                     card.set_selected(self.channel_checks[channel].isChecked())
@@ -668,12 +697,23 @@ class OpticalPowerMonitoringPage(QWidget):
                 for cap in self.controller.capabilities(device_id).operations
                 if cap.name in {"wavelength", "unit"} and cap.readable and cap.writable
             ]
-            if any(cap.name == "unit" for cap in controls):
+            if controls and self.available_channels(device_id) == (1,):
                 self.parameter_group = ParameterGroup(self.controller, device_id, 1, controls, columns=2)
                 for editor in self.parameter_group.editors.values():
                     for field in editor.editors.values():
                         field.clamp = False
-                self.parameter_layout.addWidget(self.parameter_group)
+                # The card header already shows synchronization health; keep the apply row at
+                # the bottom of the card, which fills the right column.
+                self.parameter_group.footer_health = False
+                group_layout = self.parameter_group.layout()
+                assert isinstance(group_layout, QVBoxLayout)
+                for index in range(group_layout.count()):
+                    item = group_layout.itemAt(index)
+                    if item is not None and item.layout() is self.parameter_group.footer_layout:
+                        group_layout.insertStretch(index, 1)
+                        break
+                self.parameter_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+                self.parameter_layout.addWidget(self.parameter_group, 1)
                 self.parameter_card.show()
                 self.controller.focus_settings(device_id, tuple((1, cap.name) for cap in controls))
         self.generation += 1
@@ -690,20 +730,31 @@ class OpticalPowerMonitoringPage(QWidget):
         self.channel_checks = {}
         while self.readout_grid.count():
             self.readout_grid.takeAt(0)
+        while self.hero_slot.count():
+            self.hero_slot.takeAt(0)
         # Hidden channels also belong to this page and must retire on a switch.
-        for card in self.cards.values():
-            card.hide()
-            card.deleteLater()
+        for retired in self.cards.values():
+            retired.hide()
+            retired.deleteLater()
         self.cards = {}
+        single = False
         if device_id:
             channels = self.available_channels(device_id)
             selected = self._selected_channels(device_id, channels)
+            single = self.rolling_power and len(channels) == 1
+            if single:
+                # A lone channel is always monitored: Start / Stop pauses it, and an older saved
+                # "not monitored" choice must not leave the page unable to start.
+                selected = channels
             for channel in channels:
-                card = (
-                    PowerMeterReadoutRow(channel, self.readout_body)
-                    if self.rolling_power
-                    else self.card_type(channel, self.readout_body)
-                )
+                card: PowerMeterReadoutCard | PowerMeterReadoutRow
+                if single:
+                    card = PowerMeterHeroReadout(channel, self.chart)
+                    self.hero_slot.addWidget(card)
+                elif self.rolling_power:
+                    card = PowerMeterReadoutRow(channel, self.readout_body)
+                else:
+                    card = self.card_type(channel, self.readout_body)
                 if isinstance(card, PowerMeterReadoutRow):
                     card.update_window(None, self.display_unit)
                     card.value.clicked.connect(self.toggle_display_unit)
@@ -715,6 +766,10 @@ class OpticalPowerMonitoringPage(QWidget):
                 # Parent from construction so this can never become a window.
                 self.cards[channel] = card
         self.channel_row.addStretch()
+        if self.side_layout is not None:
+            # One channel reads out in the chart card; the column then only holds parameters.
+            self.readout_panel.setVisible(not single)
+            self.side.setVisible(not self.readout_panel.isHidden() or not self.parameter_card.isHidden())
         self.plot.set_channels(self.channels())
         self._reflow_readout_cards()
         self.refresh()
@@ -959,7 +1014,9 @@ class OpticalPowerMonitoringPage(QWidget):
         channels = set(spec.get("channels", ()))
         for channel, check in self.channel_checks.items():
             check.blockSignals(True)
-            check.setChecked(channel in channels)
+            check.setChecked(
+                channel in channels or isinstance(self.cards.get(channel), PowerMeterHeroReadout)
+            )
             check.blockSignals(False)
         self.channels_changed()
 
@@ -972,7 +1029,11 @@ class OpticalPowerMonitoringPage(QWidget):
         )
         if self.splitter.orientation() != orientation:
             self.splitter.setOrientation(orientation)
-            self.splitter.setSizes([430, 300] if orientation == Qt.Orientation.Vertical else [850, 380])
+            sizes = [430, 300] if orientation == Qt.Orientation.Vertical else [850, 380]
+            if self.side_layout is not None and orientation == Qt.Orientation.Vertical:
+                # Under the chart the parameter column needs only its own height.
+                sizes = [1000, self.side.minimumSizeHint().height()]
+            self.splitter.setSizes(sizes)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

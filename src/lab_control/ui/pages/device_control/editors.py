@@ -153,6 +153,12 @@ class ParameterEditor(QWidget):
                 self.unit.setCurrentIndex(0)
             self._last_factor = self.unit.currentData() or 1
             self.unit.currentIndexChanged.connect(self.unit_changed)
+            if self.unit.count() == 1:
+                # One unit is a suffix, not a choice: no chevron, focus stop or popup.
+                self.unit.setProperty("fixedUnit", True)
+                self.unit.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                self.unit.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                self.unit.fit_contents(32)
             if self.box is not None:
                 self.box.add(self.unit)
             else:

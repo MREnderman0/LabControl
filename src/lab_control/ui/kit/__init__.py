@@ -8,7 +8,8 @@ Every page builds from these pieces instead of styling widgets locally:
 - ``controls``: ``button`` / ``style_button`` variants (primary, danger, ghost, link; sizes sm/lg),
   ``Switch`` (a QCheckBox), ``Segmented``, ``FieldBox`` (value + unit in one frame), ``SearchBox``.
 - ``layout``: ``Card`` (header / body / footer), ``Section``, ``EmptyState``, ``Hint``.
-- ``readouts``: ``ReadoutStrip`` for chart headers and ``BigReadout`` for primary card readings.
+- ``readouts``: ``ReadoutStrip`` for chart headers, ``BigReadout`` (primary card reading) and
+  ``RangeBar`` (reading and target position inside a range).
 - ``instrument``: ``paint_device_card`` (used by the device selector), ``DeviceChips``, ``PageHeader``.
 - ``icons``: inline SVG line icons.
 
@@ -33,7 +34,7 @@ from lab_control.ui.kit.base import (
 from lab_control.ui.kit.controls import FieldBox, SearchBox, Segmented, Switch, button, style_button
 from lab_control.ui.kit.instrument import DeviceChips, PageHeader, paint_device_card
 from lab_control.ui.kit.layout import Card, EmptyState, Hint, Section
-from lab_control.ui.kit.readouts import BigReadout, ReadoutCell, ReadoutStrip
+from lab_control.ui.kit.readouts import BigReadout, RangeBar, ReadoutCell, ReadoutStrip
 
 __all__ = [
     "BigReadout",
@@ -49,6 +50,7 @@ __all__ = [
     "NavButton",
     "PageHeader",
     "Pill",
+    "RangeBar",
     "ReadoutCell",
     "ReadoutStrip",
     "SearchBox",

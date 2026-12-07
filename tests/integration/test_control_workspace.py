@@ -324,9 +324,9 @@ def test_shared_demo_pages_layout_modes_and_live_tasks(qtbot, tmp_path):
                 if category == "optical_power_meter":
                     assert set(monitor.channel_checks) == set(caps.channels)
                     assert all(check.isChecked() for check in monitor.channel_checks.values())
-                    assert not monitor.parameter_card.isVisible()
-                    assert monitor.parameter_group is None
-                    assert runtime.monitoring.settings_sync.advanced == ()
+                    assert monitor.parameter_card.isVisible()
+                    assert set(monitor.parameter_group.editors) == {"wavelength"}
+                    assert runtime.monitoring.settings_sync.advanced == ((1, "wavelength"),)
                     assert not hasattr(monitor, "form")
                 elif category == "accelerometer":
                     assert monitor.quantity == "acceleration"

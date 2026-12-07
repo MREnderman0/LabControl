@@ -198,6 +198,22 @@ class Segmented(QFrame):
             if button is not None and not button.isChecked():
                 button.setChecked(True)
 
+    def clear_current(self) -> None:
+        """Show no selection, e.g. while a device mode is unknown or not yet read back."""
+        checked = self.group.checkedButton()
+        if checked is None:
+            return
+        self.group.setExclusive(False)
+        checked.setChecked(False)
+        self.group.setExclusive(True)
+
+    def show_current(self, data: Any) -> None:
+        """Mirror a read-back value: select it when known, otherwise show no selection."""
+        if data in self._data:
+            self.set_current(data)
+        else:
+            self.clear_current()
+
     def button(self, index: int) -> QAbstractButton | None:
         return self.group.button(index)
 

@@ -26,9 +26,10 @@ from lab_control.application.controls import OPERATION_LABELS
 from lab_control.domain.instruments import Capability, DeviceCommand, DeviceError
 from lab_control.domain.readback import boolean_value
 from lab_control.ui.controller import WorkspaceController, display_connection_state
-from lab_control.ui.kit import style_button
+from lab_control.ui.kit import Dot, style_button
 from lab_control.ui.pages.device_control.form import OperationEditor, concise
 from lab_control.ui.pages.device_control.source_settings import SourceSettingsDialog
+from lab_control.ui.styles import tokens as tk
 from lab_control.ui.widgets.device_selector import DeviceSelector
 from lab_control.ui.widgets.workspace_combo import WorkspaceComboBox
 
@@ -96,6 +97,8 @@ class ParameterGroup(QFrame):
         self.visible_columns = 0
         self.context_hidden: set[str] = set()
         self.success_report = False
+        # False when the card header already shows this channel's synchronization health.
+        self.footer_health = True
         self.setObjectName("sourceGroup")
         self.setProperty("simplified", simplified)
         layout = QVBoxLayout(self)
@@ -160,7 +163,9 @@ class ParameterGroup(QFrame):
             span = columns if editor.array_editor or (self.simplified and name == "waveform") else 1
             if span > 1 and column:
                 row, column = row + 1, 0
-            self.fields.addWidget(editor, row, column, 1, span, Qt.AlignmentFlag.AlignTop)
+            # Fill the measured row: AlignTop clips wrapped feedback to minimumSizeHint.
+            # Compact editors already top-align their own contents.
+            self.fields.addWidget(editor, row, column, 1, span)
             column += span
             if column >= columns:
                 row, column = row + 1, 0
@@ -240,7 +245,7 @@ class ParameterGroup(QFrame):
             if name not in self.context_hidden
         )
         health, reason = self.controller.runtime.monitoring.settings_status(self.device_id, self.sync_keys())
-        self.count.setText(f"{dirty} 项待应用" if dirty else health)
+        self.count.setText(f"{dirty} 项待应用" if dirty else health if self.footer_health else "")
         self.count.setToolTip(reason)
         if self.success_report and health == "正常" and not dirty:
             self.message("")
@@ -701,6 +706,8 @@ class SignalSourcePage(QWidget):
                 header.setObjectName("sourceChannelHeader")
                 header_layout = QHBoxLayout(header)
                 header_layout.setContentsMargins(20, 14, 20, 14)
+                header_layout.setSpacing(8)
+                header_layout.addWidget(Dot(tk.channel_color(ch)))
                 header_layout.addWidget(heading)
                 header_layout.addStretch()
                 if any(cap.name == "output" for cap in caps):
@@ -716,6 +723,7 @@ class SignalSourcePage(QWidget):
                     columns=2,
                     simplified=True,
                 )
+                group.footer_health = ch not in self.outputs
                 card_layout.addWidget(group)
                 self.panels[ch] = group
                 self.channel_cards.append(card)

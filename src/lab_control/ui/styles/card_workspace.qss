@@ -47,7 +47,7 @@ QPushButton#mcpExportMenu::menu-indicator {
 QPushButton#primaryButton, QPushButton[variant="primary"] { background: #ee9a48; border-color: #ee9a48; color: #1b1207; font-weight: 600; }
 QPushButton#primaryButton:hover, QPushButton[variant="primary"]:hover { background: #f4ab62; border-color: #f4ab62; }
 QPushButton#primaryButton:pressed, QPushButton[variant="primary"]:pressed { background: #d98a3e; border-color: #d98a3e; }
-QPushButton#primaryButton:disabled, QPushButton[variant="primary"]:disabled { background: #2b2118; border-color: #2b2118; color: #9a7a55; }
+QPushButton#primaryButton:disabled, QPushButton[variant="primary"]:disabled { background: #1c1d21; border-color: #25272c; color: #4f525a; }
 QPushButton#dangerButton, QPushButton[variant="danger"] { color: #f2555a; background: #2a1719; border-color: #6b2f33; }
 QPushButton#dangerButton:hover, QPushButton[variant="danger"]:hover { background: #3a1d20; border-color: #8a3a3f; }
 QPushButton[variant="ghost"] { background: transparent; border-color: transparent; color: #a3a5ac; }
@@ -106,6 +106,7 @@ QFrame#fieldBox QComboBox[fieldValue="true"]:focus {
     border-left: 0; color: #ececee; padding: 0 2px 0 10px; font-size: 14px; font-weight: 600;
 }
 QFrame#fieldBox QComboBox:disabled { background: transparent; color: #6e7179; }
+QFrame#fieldBox QComboBox[fixedUnit="true"], QFrame#fieldBox QComboBox[fixedUnit="true"]:hover { padding-right: 10px; color: #a3a5ac; }
 QFrame#fieldBox QComboBox[fieldValue="true"]:disabled { color: #a3a5ac; }
 QFrame#fieldBox[autoControlled="true"] { background: #16171a; border-color: #25272c; }
 QFrame#fieldBox[autoControlled="true"] QLineEdit:disabled,
@@ -185,7 +186,6 @@ QFrame#runtimeBadge { background: #16171a; border: 1px solid #25272c; border-rad
 QFrame#runtimeBadge .QWidget { background: transparent; }
 QComboBox#deviceCombo { background: transparent; border: 0; padding: 0; min-height: 54px; max-height: 54px; }
 QLabel#runtimeBadgeText { color: #a3a5ac; font-size: 12px; }
-QLabel#modeBadge { background: #2b2118; border: 1px solid #5a4126; border-radius: 7px; color: #f3b97c; padding: 7px 8px; font-size: 11px; }
 QLabel#runtimeBadge { background: #16171a; border: 1px solid #25272c; border-radius: 7px; color: #a3a5ac; padding: 7px 8px; font-size: 11px; }
 QFrame#commandHeader { background: #0f1012; border-bottom: 1px solid #25272c; }
 QLabel#commandModuleTitle { color: #ececee; font-size: 15px; font-weight: 600; }
@@ -262,16 +262,22 @@ QFrame#segmented[small="true"] QPushButton[segItem="true"] { min-height: 20px; m
 QFrame#readoutStrip { background: #16171a; border: 1px solid #25272c; border-radius: 7px; }
 QFrame#readoutStrip[embedded="true"] { background: transparent; border: 0; border-radius: 0; }
 QFrame#readoutCell { border: 0; border-right: 1px solid #25272c; background: transparent; }
+QFrame#readoutCell[last="true"] { border-right: 0; }
 QFrame#readoutCell[highlight="true"] { background: #1a1714; }
 QLabel#readoutLabel { color: #6e7179; font-size: 11px; }
 QLabel#readoutValue { color: #ececee; font-size: 15px; font-weight: 600; }
 QFrame#readoutCell[highlight="true"] QLabel#readoutValue { color: #f3b97c; }
-
-/* Primary card reading (kit.BigReadout). */
+/* Primary card reading (kit.BigReadout) and range position bar (kit.RangeBar). */
 QLabel#bigReadoutCaption { color: #a3a5ac; font-size: 12px; }
 QLabel#bigReadoutValue { color: #ececee; font-family: "Cascadia Mono", "Consolas", monospace; font-size: 26px; font-weight: 600; }
 QLabel#bigReadoutUnit { color: #a3a5ac; font-size: 13px; }
 QLabel#bigReadoutValue:disabled { color: #6e7179; }
+QWidget#rangeBar { font-size: 11px; }
+/* One-line outcome under a control card body; kind follows the status colors. */
+QLabel#cardNote { color: #a3a5ac; font-size: 12px; }
+QLabel#cardNote[kind="ok"] { color: #3fbf6f; }
+QLabel#cardNote[kind="warn"] { color: #e2c34a; }
+QLabel#cardNote[kind="err"] { color: #f2555a; }
 
 /* Instrument chart and parameter cards (spectrum, oscilloscope, power, optical). */
 QFrame#chartCard, QFrame#paramCard { background: #16171a; border: 1px solid #25272c; border-radius: 10px; }
@@ -435,7 +441,6 @@ QFrame#sourceGroup[simplified="true"] QLabel#controlTitle { color: #a3a5ac; font
 QFrame#sourceGroup[simplified="true"] QLabel#rangeHint { color: #6e7179; font-size: 11px; }
 QFrame#sourceGroup[simplified="true"] QLineEdit#sourceValue { font-size: 16px; font-weight: 600; }
 QFrame#sourceGroup[simplified="true"] QLineEdit#sourceValue[emptyInput="true"] { font-size: 13px; font-weight: 400; }
-QFrame#sourceGroup QPushButton#primaryButton:disabled { background: #2b2118; color: #9a7a55; border-color: #2b2118; }
 QPushButton#sourceSettingsButton { padding: 0 14px; }
 QLabel#sourceConnectionState { color: #a3a5ac; font-size: 12px; padding: 0 6px; }
 QDialog#sourceSettingsDialog { background: #16171a; border: 1px solid #34363d; border-radius: 12px; }
@@ -591,6 +596,12 @@ QPushButton#powerReadoutValue { font-family: "Cascadia Mono", "Consolas", monosp
 QPushButton#powerReadoutValue:hover, QPushButton#powerReadoutValue:focus { background: #222428; color: #f3b97c; }
 QLabel#powerReadoutPeak { font-family: "Cascadia Mono", "Consolas", monospace; color: #a3a5ac; font-size: 12px; }
 QFrame#powerMeterReadoutRow[participating="false"] QPushButton#powerReadoutValue, QFrame#powerMeterReadoutRow[participating="false"] QLabel#powerReadoutPeak { color: #4f525a; }
+/* Single-channel meters: the reading leads the chart card (PowerMeterHeroReadout). */
+QFrame#powerMeterHero { background: transparent; border: 0; border-bottom: 1px solid #25272c; border-radius: 0; }
+QLabel#powerHeroCaption { color: #a3a5ac; font-size: 12px; }
+QPushButton#powerHeroValue { font-family: "Cascadia Mono", "Consolas", monospace; color: #ececee; font-size: 26px; font-weight: 600; text-align: left; padding: 0 2px; min-height: 36px; border: 0; border-radius: 6px; background: transparent; }
+QPushButton#powerHeroValue:hover, QPushButton#powerHeroValue:focus { background: #222428; color: #f3b97c; }
+QLabel#powerHeroPeak { font-family: "Cascadia Mono", "Consolas", monospace; color: #ececee; font-size: 15px; font-weight: 600; min-height: 36px; }
 
 /* Oscilloscope controls. */
 QFrame#scopeControls { background: #16171a; border: 1px solid #25272c; border-radius: 10px; }

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from lab_control.application.power_window import PowerChannelSnapshot
 from lab_control.domain.power import power_span, watts_to_dbm
-from lab_control.ui.kit.base import ElideLabel
+from lab_control.ui.kit.base import Dot, ElideLabel
 from lab_control.ui.kit.numeric import ReadingButton, ReadingLabel, number_text
 from lab_control.ui.pages.monitoring.readout_columns import add_readout_column
 from lab_control.ui.styles import tokens
@@ -195,3 +197,83 @@ class PowerMeterReadoutRow(QFrame):
         if value is None:
             return f"— {unit}"
         return f"{number_text(value, 0 if unit == 'W' else 3)} {unit}"
+
+
+class PowerMeterHeroReadout(PowerMeterReadoutRow):
+    """Single-channel meters: the current power leads the chart card instead of a one-row table.
+
+    Same contract as ``PowerMeterReadoutRow`` (``check``, ``channel_label``, clickable ``value``,
+    ``peak``, ``set_selected``, ``update_window``), so selection, the W / dBm toggle and window
+    updates are shared. A lone channel is always monitored (Start / Stop already pauses it), so
+    no participation switch is shown; ``check`` is a hidden, always-checked holder for the page's
+    shared channel selection.
+    """
+
+    def __init__(self, channel: int, parent=None) -> None:
+        QFrame.__init__(self, parent)
+        self.channel = channel
+        self.selected = True
+        self._history: PowerChannelSnapshot | None = None
+        self._unit = "W"
+        self.setObjectName("powerMeterHero")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(4, 2, 4, 12)
+        row.setSpacing(28)
+        current = QVBoxLayout()
+        current.setSpacing(2)
+        caption = QHBoxLayout()
+        caption.setSpacing(6)
+        caption.addWidget(Dot(tokens.channel_color(channel), 7, box=10))
+        self.channel_label = ElideLabel(f"CH {channel}")
+        self.channel_label.setObjectName("powerHeroCaption")
+        caption.addWidget(self.channel_label)
+        caption_text = QLabel("· 当前功率")
+        caption_text.setObjectName("powerHeroCaption")
+        caption.addWidget(caption_text)
+        caption.addStretch(1)
+        current.addLayout(caption)
+        self.value = ReadingButton("— W")
+        self.value.setObjectName("powerHeroValue")
+        self.value.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.value.setAccessibleName(f"CH {channel} 功率；点击切换读数和曲线单位")
+        self.value.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.value.setMinimumWidth(160)
+        current.addWidget(self.value)
+        row.addLayout(current, 3)
+        spread = QVBoxLayout()
+        spread.setSpacing(2)
+        spread_caption = QLabel("峰峰值 · 30 min")
+        spread_caption.setObjectName("powerHeroCaption")
+        spread.addWidget(spread_caption)
+        self.peak = ReadingLabel("— W")
+        self.peak.setObjectName("powerHeroPeak")
+        self.peak.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.peak.setMinimumWidth(90)
+        spread.addWidget(self.peak)
+        spread.addStretch(1)
+        row.addLayout(spread, 2)
+        self.check = QCheckBox(self)
+        self.check.setChecked(True)
+        self.check.hide()
+        self.set_selected(True)
+
+    PREFIXES = ((1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p"), (1e-15, "f"))
+
+    @classmethod
+    def format_value(cls, value: float | None, unit: str) -> str:
+        """Readable at a glance: W with an SI prefix and five significant digits, dB in 0.001.
+
+        Tooltips keep the full-precision value (see ``update_window``).
+        """
+        if value is None:
+            return f"— {unit}"
+        if unit != "W":
+            return f"{value:.3f} {unit}"
+        if value == 0 or not math.isfinite(value):
+            return f"{number_text(value, 0)} W"
+        magnitude = abs(value)
+        scale, prefix = next(((s, p) for s, p in cls.PREFIXES if magnitude >= s), cls.PREFIXES[-1])
+        scaled = value / scale
+        decimals = 4 if abs(scaled) < 10 else 3 if abs(scaled) < 100 else 2
+        return f"{scaled:.{decimals}f} {prefix}W"

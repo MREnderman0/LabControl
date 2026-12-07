@@ -369,6 +369,8 @@ class WorkspaceComboBox(QComboBox):
 
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
+        if self.property("fixedUnit"):
+            return  # A single fixed unit reads as a suffix; it offers no choices.
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         color = tk.ACCENT if self._popup.isVisible() else tk.TEXT_2 if self.isEnabled() else tk.TEXT_DISABLED

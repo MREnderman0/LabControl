@@ -215,6 +215,12 @@ class Pill(QFrame):
     def set_text(self, text: str) -> None:
         if self.label.text() != text:
             self.label.setText(text)
+            # Resize now: the queued relayout runs a pass late and would paint clipped text once.
+            self.updateGeometry()
+            parent = self.parentWidget()
+            layout = parent.layout() if parent is not None else None
+            if layout is not None:
+                layout.activate()
 
     def set(
         self,

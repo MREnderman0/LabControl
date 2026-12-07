@@ -6,6 +6,7 @@
 
 - [石墨版监视列表记录、历史曲线与缩放验收](graphite-watch-recording-2026-11-27.md)
 - [PM100D2 与 KDC101 接入、回零及往返验收](../../design/reviews/2026-12-06-thorlabs/README.md)
+- [PM100D 与 PM100D2 界面对齐及前端复核](../../design/reviews/2026-12-07-power-alignment/README.md)
 - [项目遗漏与开发产物复审（2026-10-24）](project-audit-2026-10-24.md)
 - [Agent 协作实验软件验证（2026-10-29）](agent-collaboration-2026-10-29.md)
 - [系统性优化提交前复审（2026-10-22）](precommit-review-2026-10-22.md)

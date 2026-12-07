@@ -203,7 +203,6 @@ class OperationEditor(QFrame):
         self.status.setWordWrap(True)
         self.status.setObjectName("operationStatus")
         actions_row.addWidget(self.status, 1)
-        actions_row.addStretch(1)
         self.read_button = QPushButton("读取", self)
         self.read_button.setProperty("buttonSize", "compact")
         self.read_button.setMinimumWidth(68)

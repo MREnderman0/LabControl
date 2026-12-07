@@ -1,5 +1,5 @@
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QFrame, QStyle, QStyleOptionComboBox, QVBoxLayout
 
@@ -10,6 +10,7 @@ from lab_control.domain.instruments import Capability, Parameter
 from lab_control.ui.controller import WorkspaceController
 from lab_control.ui.pages.device_control.editors import UNIT_CHOICES, ParameterEditor
 from lab_control.ui.pages.device_control.form import OperationEditor
+from lab_control.ui.pages.device_control.signal_source import ParameterGroup
 
 
 @pytest.fixture
@@ -136,5 +137,45 @@ def test_operation_and_field_names_are_reused_without_device_specific_rules(qtbo
             )
             assert multi.editors["name"].input.placeholderText() == "请输入文件 / 列表名称"
             assert multi.editors["duration"].input.placeholderText() == "请输入时长 / s"
+        finally:
+            controller.close()
+
+
+@pytest.mark.parametrize("width", [300, 400])
+def test_wrapped_operation_error_fits_below_input_and_above_next_field(qapp, qtbot, tmp_path, width):
+    qapp.setFont(QFont(load_ui_font(), 10))
+    qapp.setStyleSheet(load_stylesheet())
+    parent = QFrame()
+    qtbot.addWidget(parent)
+    layout = QVBoxLayout(parent)
+    parent.resize(width, 500)
+    with ApplicationRuntime((), root=tmp_path, hardware=False) as runtime:
+        key = runtime.add(ConnectionConfig("mock://feedback-layout", "rs.sma100b", "mock"))
+        controller = WorkspaceController(runtime, parent)
+        try:
+            group = ParameterGroup(
+                controller,
+                key,
+                1,
+                [
+                    Capability("frequency", {"value": Parameter(unit="Hz")}),
+                    Capability("power", {"value": Parameter(unit="dBm")}),
+                ],
+            )
+            layout.addWidget(group)
+            parent.show()
+            editor = group.editors["frequency"]
+            field = editor.editors["value"]
+            editor.status.setText(
+                "结果不确定 · 仪器未确认写入结果，请检查连接并重新读取实际参数；本次请求不会自动重发。"
+            )
+            qtbot.wait(100)
+            status = editor.status
+            assert status.isVisible()
+            assert status.heightForWidth(status.width()) > status.fontMetrics().height()
+            assert status.height() >= status.heightForWidth(status.width())
+            assert status.mapTo(editor, QPoint()).y() > field.geometry().bottom()
+            assert status.mapTo(editor, status.rect().bottomRight()).y() < editor.height()
+            assert group.editors["power"].y() > editor.geometry().bottom()
         finally:
             controller.close()

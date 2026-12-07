@@ -1,0 +1,122 @@
+[
+  {
+    "image": "pm100d-1280x760-125.png",
+    "window": [
+      1280,
+      760
+    ],
+    "scale": 1.25,
+    "state": "stopped with synthetic preview history",
+    "controls": [
+      [
+        1047,
+        84,
+        97,
+        30
+      ],
+      [
+        1152,
+        84,
+        108,
+        30
+      ],
+      [
+        1133,
+        661,
+        110,
+        38
+      ]
+    ],
+    "simulation": true
+  },
+  {
+    "image": "pm100d-1440x900-125.png",
+    "window": [
+      1440,
+      900
+    ],
+    "scale": 1.25,
+    "state": "stopped with synthetic preview history",
+    "controls": [
+      [
+        1207,
+        84,
+        97,
+        30
+      ],
+      [
+        1312,
+        84,
+        108,
+        30
+      ],
+      [
+        1293,
+        801,
+        110,
+        38
+      ]
+    ],
+    "simulation": true
+  },
+  {
+    "image": "pm100d2-1280x760-125.png",
+    "window": [
+      1280,
+      760
+    ],
+    "scale": 1.25,
+    "state": "stopped with synthetic preview history",
+    "controls": [
+      [
+        1047,
+        84,
+        97,
+        30
+      ],
+      [
+        1152,
+        84,
+        108,
+        30
+      ],
+      [
+        1133,
+        661,
+        110,
+        38
+      ]
+    ],
+    "simulation": true
+  },
+  {
+    "image": "pm100d2-1440x900-125.png",
+    "window": [
+      1440,
+      900
+    ],
+    "scale": 1.25,
+    "state": "stopped with synthetic preview history",
+    "controls": [
+      [
+        1207,
+        84,
+        97,
+        30
+      ],
+      [
+        1312,
+        84,
+        108,
+        30
+      ],
+      [
+        1293,
+        801,
+        110,
+        38
+      ]
+    ],
+    "simulation": true
+  }
+]

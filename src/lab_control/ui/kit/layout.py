@@ -124,7 +124,9 @@ class EmptyState(QFrame):
         column = QVBoxLayout(self)
         column.setContentsMargins(24, 28, 24, 28)
         column.setSpacing(8)
-        column.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # Vertical centering only: a horizontally centered layout gives the wrapped text its
+        # narrow size hint and breaks short sentences into two lines.
+        column.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         glyph = QLabel(self)
         glyph.setPixmap(icons.icon(icon, tk.TEXT_3).pixmap(QSize(28, 28)))
         glyph.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -161,12 +163,27 @@ class Hint(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(10, 7, 10, 7)
         row.setSpacing(8)
-        glyph = QLabel(self)
+        self.glyph = glyph = QLabel(self)
         color = tk.ACCENT if kind == "accent" else tk.STATUS.get(kind, tk.TEXT_2)
         glyph.setPixmap(icons.icon(icon, color).pixmap(QSize(14, 14)))
-        glyph.setAlignment(Qt.AlignmentFlag.AlignTop)
-        row.addWidget(glyph)
+        glyph.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(glyph, 0, Qt.AlignmentFlag.AlignTop)
         self.label = QLabel(text, self)
         self.label.setObjectName("hintText")
         self.label.setWordWrap(True)
+        # Text starts at the top: extra height from the parent layout must not push it below
+        # the icon, and a wrapped hint keeps the icon beside its first line.
+        self.label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.label, 1)
+        self._fit_glyph()
+
+    def _fit_glyph(self) -> None:
+        """Centre the icon on the first text line; the line height follows the QSS font."""
+        self.label.ensurePolished()
+        height = max(14, self.label.fontMetrics().height())
+        if self.glyph.height() != height or self.glyph.width() != 14:
+            self.glyph.setFixedSize(14, height)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._fit_glyph()
+        super().showEvent(event)
