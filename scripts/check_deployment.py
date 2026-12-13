@@ -32,16 +32,9 @@ def check(
     )
     lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
     locked = {p["name"] for p in lock["package"]}
-    transitives = manifest.get("python_transitive_roots", {})
-    for name in transitives:
-        if name.lower() not in locked:
-            errors.append("Unresolved transitive dependency: " + name)
-    modules = (
-        set(manifest["python_roots"].values())
-        | set(transitives.values())
-        | sys.stdlib_module_names
-        | {"lab_control", "__future__"}
-    )
+    for name in sorted(registered - locked):
+        errors.append("Runtime dependency missing from uv.lock: " + name)
+    modules = set(manifest["python_roots"].values()) | sys.stdlib_module_names | {"lab_control", "__future__"}
     for path in (root / "src/lab_control").rglob("*.py"):
         if "tests" in path.parts:
             continue

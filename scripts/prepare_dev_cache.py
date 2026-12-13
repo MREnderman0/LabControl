@@ -68,9 +68,10 @@ def export_cache(destination: Path, caches: tuple[Path, ...], *, offline=False) 
         uv_target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(staged, uv_target)
     rows.append(uv_entry)
-    shutil.copy2(
-        ROOT / "deployment/packages/python/requirements.txt", destination / "python/requirements.txt"
-    )
+    requirements = next(e for e in inventory["files"] if e["kind"] == "lock-export")
+    check_file(ROOT / requirements["path"], requirements)
+    shutil.copy2(ROOT / requirements["path"], destination / "python/requirements.txt")
+    rows.append(requirements)
     report = {
         "schema_version": 1,
         "kind": "developer_cache",

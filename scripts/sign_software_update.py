@@ -3,13 +3,13 @@
 import argparse
 import base64
 import ctypes
-import hashlib
 import json
 import os
 from ctypes import wintypes
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from release_gate import verify_installer
 
 from lab_control.deployment.software_update import PUBLIC_KEY, VERSION, Release, manifest_message
 
@@ -35,9 +35,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--init-key", action="store_true")
     parser.add_argument("--installer", type=Path)
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--smoke-report", type=Path)
     parser.add_argument("--notes", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if not args.init_key:
+        if not (args.installer and args.bundle and args.smoke_report and args.notes and args.output):
+            parser.error("Provide release installer, bundle, smoke report, UTF-8 notes and output")
+        if args.installer.name != Release(VERSION, "", 0, "").filename:
+            parser.error("Installer name must match the desktop release")
+        try:
+            digest = verify_installer(args.installer, args.bundle, args.smoke_report, VERSION)
+        except (OSError, ValueError, KeyError) as exc:
+            parser.error(str(exc))
     secret = Path(os.environ["LOCALAPPDATA"]) / "LabControlPublisher" / "graphite.key.dpapi"
     if args.init_key:
         secret.parent.mkdir(parents=True, exist_ok=True)
@@ -50,14 +61,8 @@ def main():
     if args.init_key:
         print(public)
         return
-    if not (args.installer and args.notes and args.output) or public != PUBLIC_KEY:
-        parser.error(
-            "Provide installer, UTF-8 release notes and output; key must match the pinned desktop key"
-        )
-    if args.installer.name != Release(VERSION, "", 0, "").filename:
-        parser.error("Installer name must match the desktop release")
-    with args.installer.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if public != PUBLIC_KEY:
+        parser.error("Signing key must match the pinned desktop key")
     payload = dict(
         schema=1,
         target="windows-x64",

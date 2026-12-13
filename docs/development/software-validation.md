@@ -15,7 +15,7 @@
 
 ## 执行
 
-在项目根目录使用已有 `.venv-dev`，环境准备按[开发环境](environment.md)显式执行。统一检查不安装、更新或下载依赖：
+在项目根目录使用已有 `.venv-dev`，完整检查需要按[开发环境](environment.md)显式准备含 `-Build` 的环境。统一检查不安装、更新或下载依赖。
 
 ```powershell
 .venv-dev\Scripts\python.exe scripts/check_project.py
@@ -31,7 +31,7 @@
 
 每次执行保存 JSON 报告到 `.temp/checks/<UTC时间-唯一ID>/report.json`，包含各命令、退出码、耗时和失败/中断状态；可用 `--report <新路径>` 指定位置，已有报告不覆盖。`--desktop` 只使用已安装构建工具和本地材料，按离线 wheel、wheel 隔离检查、联网模式目录包、冻结自检顺序执行；“联网模式”指发行包类型，构建检查本身不下载材料。产物写入本次独立检查目录，不覆盖 `dist` 或其他构建。
 
-源码包/wheel 另行用现有构建后端离线生成，缺缓存或工具时明确失败；不得临时联网补依赖：
+构建时先生成本次源码包，再从源码包生成 wheel，避免旧的 `build/lib` 带入已移除的模块。隔离检查会比对包中的文件与当前源码，确认所有 Python 模块都在包内。单独复验请使用以下离线命令，缺少缓存或工具时停止，不临时联网补依赖。
 
 ```powershell
 .venv-dev\Scripts\uv.exe build --offline --no-build-isolation --python .venv-dev\Scripts\python.exe --no-python-downloads
@@ -44,6 +44,16 @@
 
 临时文件统一放在项目内、Git 忽略的 `.temp/`，相对当前 checkout 计算，不写死盘符或电脑路径。pytest 默认在其中创建全新独立批次，`tmp_path` 使用短编号目录，失败报告附对应路径，降低 Windows 深层输出超长风险；不覆盖或清除已有批次。显式传入 `--basetemp` 时仍遵守 pytest 原有行为，由调用方负责该目录的安全。开发排查脚本及临时产物也使用 `.temp/`，不在磁盘根目录另建目录。
 
+### pytest 批次维护
+
+在项目根目录运行 `.venv-dev\Scripts\python.exe scripts/pytest_scratch.py --dry-run` 查看 JSON 清单。省略参数也只预览。工具仅识别 `.temp` 下由 `p` 加八位随机字符命名、顶层仅含 `t<数字>` 子目录和可选完成标记的批次。默认保留最近 14 天的文件，可用 `--days` 调整为至少一天。含疑似实验数据、日志、链接、联接点、未知顶层内容、失败标记或近期改动的批次一律保留。
+
+确认预览结果后，可通过 `--batch <精确批次名>` 选择批次，重复参数可多选。旧批次没有完成标记，只能用 `--archive` 移到本项目 `.temp/pytest-archive/` 下的同名目录。归档不覆盖旧目录，也不释放磁盘空间。新批次由 pytest 为默认临时目录写入 `.labcontrol-pytest.json`。只有通过的批次符合前述筛选时才可用 `--purge-passed` 删除。删除不可撤销，不指定批次名时操作所有符合条件的批次。显式传入 `--basetemp` 的运行不会写入标记。
+
 ## 历史与当前结果
+
+每次推送或提交拉取请求都会在 Windows 上运行五组离线检查。每周及手动触发工作流时还会执行 `--desktop`，检查隔离 wheel、逐型号移除及冻结程序。CI 保留本次检查的 JSON 汇总报告 14 天。带默认输出路径的截图脚本将每批材料放在项目 `.temp/reviews/<批次>/` 下，只有经确认的界面证据才复制到设计目录。
+
+部署组还会运行 `scripts/check_hardware_entries.py`，只检查入口声明、注册信息和硬件计划。输出中的 `reserved` 表示入口仍为占位，`available` 表示可以定位到软件入口。若旧入口为占位但硬件计划明确列出替代入口，报告同时显示 `reserved_readonly` 和替代入口。可追加一个或多个 `--require-entry <adapter_id>`，要求本次拟使用的型号必须有入口。检查不运行硬件脚本，实机是否通过仍以[逐台留档](../testing/records.md)为准。
 
 [历史软件验证快照](../archive/software-validation-2026-09-23.md)保留原数字。当前结果以本次检查输出为准，不在指南中维护易过时的通过数量。软件测试与实机证据分别记录。

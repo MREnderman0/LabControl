@@ -33,6 +33,7 @@ def commands(python: Path) -> dict[str, list[list[str]]]:
         ],
         "deployment": [
             [prefix, "scripts/generate_python_materials.py", "--check"],
+            [prefix, "scripts/check_hardware_entries.py"],
             [prefix, "scripts/check_deployment.py", "--distribution", "online"],
         ],
     }
@@ -58,7 +59,7 @@ def desktop_commands(python: Path, output: Path) -> list[list[str]]:
         [
             str(uv),
             "build",
-            "--wheel",
+            # The default builds a fresh sdist then its wheel, bypassing stale build/lib.
             "--offline",
             "--no-build-isolation",
             "--python",

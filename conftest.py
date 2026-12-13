@@ -19,6 +19,29 @@ def pytest_configure(config):
         root = Path(__file__).resolve().parent / ".temp"
         root.mkdir(exist_ok=True)
         config.option.basetemp = tempfile.mkdtemp(prefix="p", dir=root)
+        config._labcontrol_batch = Path(config.option.basetemp)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    # The explicit --basetemp directory always belongs to the caller.
+    batch = getattr(session.config, "_labcontrol_batch", None)
+    if batch is None or not batch.is_dir() or batch.is_symlink() or batch.is_junction():
+        return
+    marker = {
+        "schema": 1,
+        "kind": "labcontrol-pytest",
+        "batch": batch.name,
+        "status": "passed" if exitstatus == pytest.ExitCode.OK else "keep",
+    }
+    try:
+        with (batch / ".labcontrol-pytest.json").open("x", encoding="utf-8") as stream:
+            json.dump(marker, stream)
+    except OSError as exc:
+        # A metadata failure cannot turn a completed test session into a failed run.
+        import warnings
+
+        warnings.warn(f"Could not mark pytest batch {batch.name}: {exc}", pytest.PytestWarning)
 
 
 @pytest.fixture

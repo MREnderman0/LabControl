@@ -12,9 +12,20 @@
 
 安装器根据文件清单更新程序。默认运行目录、`LAB_CONTROL_HOME` 指定的配置、另外选择的数据目录以及安装目录内的用户文件均保留。安装失败可从维护目录的 `last-software-install.log` 查看原因。发生中断时，重新运行同一安装包会恢复未完成的文件替换，再尝试安装。
 
-生成 Windows x64 目录包并完成桌面验收后，使用 `python scripts/build_installer.py <目录包> <新输出目录>` 生成安装包及 SHA256SUMS.txt。编译器为 NSIS 3.13，可用 `--compiler` 指定。发布时在 `pyproject.toml` 更新 `project.version`，同步锁文件和开发环境中的 LabControl 包。桌面、安装包和更新清单共用该版本号。发布机使用 `scripts/sign_software_update.py --init-key` 初始化或读取当前用户的发布公钥，新建渠道时将公钥固定在应用中。签名密钥由 Windows DPAPI 保护，随发布账户备份保管。
+本地测试用 `python scripts/build_installer.py <目录包> <新输出目录>` 生成 `*.test.exe` 和 SHA256SUMS.txt。测试包无法生成正式更新签名清单。编译器为 NSIS 3.13，可用 `--compiler` 指定。发布时在 `pyproject.toml` 更新 `project.version`，同步锁文件和开发环境中的 LabControl 包。桌面、安装包和更新清单共用该版本号。发布机使用 `scripts/sign_software_update.py --init-key` 初始化或读取当前用户的发布公钥，新建渠道时将公钥固定在应用中。签名密钥由 Windows DPAPI 保护，随发布账户备份保管。
 
-使用 `python scripts/sign_software_update.py --installer <安装包> --notes <UTF-8说明文件> --output windows-x64.json` 生成签名清单。在腾讯 CNB 发布同版本标签的安装包与校验文件，匿名回下载核对大小及 SHA-256 后，把清单放入发布仓库 main 分支的 `updates/graphite/windows-x64.json`。本机验收、石墨版预发布、正式设备组件验收分别记录。
+正式发布在同一份源码与已锁定的构建环境中依次执行以下命令。任一步失败即停止，组件尚有待核实项时只能生成本地测试包。示例中的输出目录须为本次构建专用，最后一步请填入实际安装包名称。
+
+```powershell
+.venv-dev\Scripts\python.exe scripts/build_desktop.py --release --distribution online --output dist/release
+.venv-dev\Scripts\python.exe scripts/check_desktop.py --bundle dist/release/LabControl --check-agent-default --report dist/release/smoke.json
+.venv-dev\Scripts\python.exe scripts/build_installer.py dist/release/LabControl dist/release/setup --release --smoke-report dist/release/smoke.json
+.venv-dev\Scripts\python.exe scripts/sign_software_update.py --bundle dist/release/LabControl --smoke-report dist/release/smoke.json --installer <安装包> --notes <UTF-8说明文件> --output windows-x64.json
+```
+
+构建清单保存运行源码摘要 `source_sha256` 与部署检查结果。冻结自检对独立副本中的全部文件和相对路径计算摘要。生成正式安装包及签名前都重新核验源码、清单、锁文件、严格组件检查和该副本的自检结果。离线包只从本次目录包读取组件材料。签名还要求安装包同目录的 `*.release.json` 与安装包、冻结清单、自检报告及完整目录包的 SHA256 一致。将这些文件保存在受控的发布目录中，避免不同批次混用。这些本地校验记录不提供独立的数字签名，也无法代替干净系统和实机验收。
+
+在腾讯 CNB 发布同版本标签的安装包与校验文件，匿名回下载核对大小及 SHA-256 后，把清单放入发布仓库 main 分支的 `updates/graphite/windows-x64.json`。本机验收、石墨版预发布、正式设备组件验收分别记录。
 
 ## 组件维护与缓存
 
@@ -25,6 +36,8 @@
 开发、构建、运行、设备接入及维护过程中，凡新增、升级或替换任何依赖或安装材料，包括 Python 包、SDK、DLL、驱动、运行库、服务、工具和归档，必须在同一变更中同步更新下载资源清单、适用的锁文件及下载资源页面；未同步清单的变更不算完成。登记必须包含用途、版本、国内镜像或官方来源、大小、哈希、适用签名、许可和验证状态，未知项标为 `pending`，不得伪报可用。
 
 下载资源页面只由 `scripts/generate_download_docs.py` 根据组件清单、开发材料清单和 `uv.lock` 生成，禁止手工维护重复数据。新增、升级或替换材料后，须运行生成器检查并执行文档链接、锚点和导航检查。
+
+运行代码直接导入的第三方模块须在 `pyproject.toml` 和组件清单的 `python_roots` 中同时声明。构建环境另需 `packaging`、`pefile` 等构建组依赖。锁文件更新后，先在已准备好的构建环境运行 `scripts/generate_python_materials.py`，它会离线导出全部依赖组的 `requirements.txt`、更新摘要并核对安装版本和 wheel 清单。随后运行 `scripts/generate_download_docs.py` 刷新下载页。两条命令均支持 `--check` 只核对差异。
 
 所有新组件下载默认存入 `%LOCALAPPDATA%\LabControl\maintenance\packages`。仍兼容项目 `deployment/packages`、旧 `.tools/installers`、发行目录 `maintenance/packages`、`%ProgramData%\LabControl\maintenance\packages`。旧材料仅在校验后复用；Git 不再跟踪安装包、wheels、工具 EXE、解压 DLL/wrapper。许可、清单、恢复说明保留在 [packages](../../deployment/packages/README.md)。
 

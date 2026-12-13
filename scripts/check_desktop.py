@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from release_gate import bundle_digest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -65,6 +67,7 @@ def main() -> int:
         assert outside.parent == scratch.resolve()
         target = outside / "应用 程序"
         shutil.copytree(args.bundle.resolve(), target)
+        fingerprint = bundle_digest(target)
         executable = target / "LabControl.exe"
         environment = dict(os.environ)
         for name in ("PYTHONPATH", "PYTHONHOME", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
@@ -129,6 +132,7 @@ def main() -> int:
             corrupt_worker_preserved_input=True,
             connector_without_arguments_requires_connection=args.check_agent_default,
             exe_sha256=hashlib.sha256(executable.read_bytes()).hexdigest(),
+            bundle_sha256=fingerprint,
         )
         args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False, indent=2))

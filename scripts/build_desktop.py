@@ -19,8 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def verified_packages(lock: dict, roots, *, environment: dict[str, str] | None = None) -> list[dict]:
     """Check the applicable installed closure before recording any release versions.
 
-    packaging is already a locked, inventoried dependency of PyInstaller. It is
-    used only by this build tool, never added to the application runtime.
+    The build group supplies the version marker parser used by this check.
     """
     from packaging.markers import Marker, default_environment
     from packaging.utils import canonicalize_name
@@ -111,20 +110,24 @@ def main() -> int:
     output = (args.output or ROOT / "dist" / args.distribution).resolve()
     if (output / "LabControl").exists():
         parser.error("Output already exists; use --output with a new directory to preserve this build")
+    from check_deployment import check
+
     from lab_control.deployment.catalog import default_components, load_manifest, model_components
+    from lab_control.storage.provenance import source_sha256
 
     manifest = load_manifest()
     explicit = list(dict.fromkeys([*args.component, *model_components(args.model)]))
     components = explicit or default_components(manifest)
-    command = [sys.executable, str(ROOT / "scripts/check_deployment.py"), "--distribution", args.distribution]
-    for cache in args.cache or []:
-        command += ["--cache", str(cache.resolve())]
-    if args.distribution == "offline":
-        for component in components:
-            command += ["--component", component]
-    if args.release:
-        command.append("--release")
-    subprocess.run(command, cwd=ROOT, check=True)
+    deployment_check = check(
+        ROOT,
+        release=args.release,
+        caches=args.cache,
+        distribution=args.distribution,
+        selected=components if args.distribution == "offline" else (),
+    )
+    print(json.dumps(deployment_check, ensure_ascii=False, indent=2))
+    if not deployment_check["passed"]:
+        return 1
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     if args.distribution == "offline":
         from lab_control.deployment.materials import component_closure, verify_component
@@ -137,7 +140,9 @@ def main() -> int:
         if missing:
             raise ValueError("Offline materials incomplete: " + json.dumps(missing, ensure_ascii=False))
     packages = verified_packages(lock, manifest["python_roots"])
-    build_packages = verified_packages(lock, ("pyinstaller", "pyinstaller-hooks-contrib"))
+    build_packages = verified_packages(
+        lock, ("pyinstaller", "pyinstaller-hooks-contrib", "packaging", "pefile")
+    )
     destination = ROOT / "build" / args.distribution / "deployment"
     destination.mkdir(parents=True, exist_ok=True)
     from lab_control.deployment.software_update import VERSION
@@ -151,7 +156,9 @@ def main() -> int:
         "schema_version": 1,
         "software_version": VERSION,
         "kind": "release_manifest",
+        "source_sha256": source_sha256(ROOT / "src/lab_control"),
         "release_ready": args.release,
+        "deployment_check": deployment_check,
         "distribution": args.distribution,
         "selected_components": components if args.distribution == "offline" else explicit,
         "python": sys.version,
@@ -192,6 +199,8 @@ def main() -> int:
         check=True,
     )
     target = output / "LabControl"
+    if report["source_sha256"] != source_sha256(ROOT / "src/lab_control"):
+        raise RuntimeError("Source files changed during packaging. Discard this build and run it again.")
     if args.distribution == "offline":
         stage_offline_packages(target, components, tuple(args.cache) if args.cache else None)
     maintenance = target / "maintenance"

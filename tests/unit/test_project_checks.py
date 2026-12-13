@@ -58,9 +58,30 @@ def test_desktop_checks_use_offline_materials_and_unique_output(tmp_path):
     entry = runpy.run_path(str(ROOT / "scripts/check_project.py"))
     commands = entry["desktop_commands"](tmp_path / "python.exe", tmp_path / "new-run")
     assert "--offline" in commands[0] and "--no-build-isolation" in commands[0]
+    assert "--wheel" not in commands[0]  # Build from the sdist, not cached build/lib.
     assert commands[2][-2:] == ["--output", str(tmp_path / "new-run/bundle")]
     assert str(tmp_path / "new-run/bundle/LabControl") in commands[3]
     assert all("dist/" not in value.replace("\\", "/") for command in commands for value in command)
+
+
+@pytest.mark.parametrize("defect", ["obsolete", "changed", "missing", "none"])
+def test_wheel_matches_source(tmp_path, defect):
+    from zipfile import ZipFile
+
+    check = runpy.run_path(str(ROOT / "scripts/check_device_wheel.py"))["check_contents"]
+    module = tmp_path / "lab_control" / "current.py"
+    module.parent.mkdir()
+    module.write_bytes(b"current")
+    with ZipFile(tmp_path / "test.whl", "w") as wheel:
+        if defect != "missing":
+            wheel.writestr("lab_control/current.py", b"old" if defect == "changed" else b"current")
+        if defect == "obsolete":
+            wheel.writestr("lab_control/removed.py", b"obsolete")
+        if defect == "none":
+            check(wheel, tmp_path)
+        else:
+            with pytest.raises(ValueError):
+                check(wheel, tmp_path)
 
 
 @pytest.mark.parametrize("failure", ["command", "missing-environment", "interrupted"])

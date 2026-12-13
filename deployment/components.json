@@ -3,11 +3,16 @@
   "target": "windows-x64",
   "python_roots": {
     "PySide6": "PySide6",
+    "shiboken6": "shiboken6",
     "PyVISA": "pyvisa",
     "pyserial": "serial",
     "numpy": "numpy",
     "pyqtgraph": "pyqtgraph",
     "mcp": "mcp",
+    "pydantic": "pydantic",
+    "httpx2": "httpx2",
+    "uvicorn": "uvicorn",
+    "starlette": "starlette",
     "cryptography": "cryptography",
     "moku": "moku",
     "zeroconf": "zeroconf"
@@ -1715,18 +1720,11 @@
       "installer_entry": null
     }
   ],
-  "python_transitive_roots": {
-    "shiboken6": "shiboken6",
-    "pydantic": "pydantic",
-    "httpx2": "httpx2",
-    "uvicorn": "uvicorn",
-    "starlette": "starlette"
-  },
   "agent_network": {
     "enabled_by_default": false,
-    "local": "127.0.0.1:8765 /mcp, authenticated",
-    "lan": "operator-selected IPv4:8766 HTTPS, exported certificate trust only",
-    "firewall": "explicit elevated helper; one program/interface/port; Private and Domain; LocalSubnet; readback and rollback",
+    "local": "HTTP on 127.0.0.1 only, default port 8765, path /mcp",
+    "lan": "No direct LAN listener. Remote clients may run the local connector through existing SSH access.",
+    "firewall": "The loopback MCP listener does not require an inbound LAN firewall rule.",
     "credentials": "Trusted clients share desktop experiment grants. No client token is required.",
     "acceptance": "development tests required; second computer and physical instruments pending"
   }

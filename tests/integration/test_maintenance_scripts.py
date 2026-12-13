@@ -102,14 +102,15 @@ except DeviceError as exc:
     environment = dict(os.environ, LAB_CONTROL_HOME=str(tmp_path / "second"))
 
     def child():
-        return subprocess.run(
+        completed = subprocess.run(
             [sys.executable, "-c", code],
             env=environment,
             capture_output=True,
             text=True,
-            check=True,
             timeout=20,
-        ).stdout.strip()
+        )
+        assert completed.returncode == 0, completed.stderr
+        return completed.stdout.strip()
 
     with ApplicationRuntime(hardware=True):
         assert child() == "process_busy"

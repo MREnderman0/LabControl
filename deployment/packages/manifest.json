@@ -144,8 +144,8 @@
     {
       "path": "deployment/packages/python/requirements.txt",
       "kind": "lock-export",
-      "size": 921,
-      "sha256": "82efb6aa775cd895a6214914cc763f6f6b00c068a6f5aa6d90ac5404604cb4d1",
+      "size": 1652,
+      "sha256": "c59365df7ebe77079908ec46f1d5b6298e0c003e928b8ac876dbaf60b8e1af7e",
       "source": "uv.lock (project lock export)",
       "source_page": "uv.lock",
       "publisher": null,
@@ -626,7 +626,7 @@
       "sha256": "f5c3296dab66202f1b18a91fa266be93d6aa0c2806ea3d67762c69f60adc71aa",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/b2/dc/1b901990b174786569029f67542b3edf72ac068b6c3c8683c17e6a2f5363/cryptography-47.0.0-cp311-abi3-win_amd64.whl",
       "source_page": "https://pypi.org/project/cryptography/47.0.0/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "Apache-2.0 OR BSD-3-Clause",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -682,7 +682,7 @@
       "sha256": "fd2c5d7909e8d86fe92d53020c310ca0e4e431b838c207c5754b9bbf0308d49a",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/7b/3d/2e4bc4fd1ef9770871669adb348d612a6e4786b303a23f9935b81c48dd60/httpx2-2.16.0-py3-none-any.whl",
       "source_page": "https://pypi.org/project/httpx2/2.16.0/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "BSD-3-Clause",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -780,7 +780,7 @@
       "sha256": "dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/20/d7/4a2878f128df729db3ca04e71bfce26405cc2e0c9ebe19c592feeb4c61b9/mcp-2.3.0-py3-none-any.whl",
       "source_page": "https://pypi.org/project/mcp/2.3.0/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "MIT",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -808,7 +808,7 @@
       "sha256": "ca5740c05e06afcce219bdd613cd573b57266a3e3529b8a88f785f30aaa52492",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/f6/57/0685e77a36e0c5f4495a7944582d00bad9cc9db6faf37bcd9cde5a1ace0a/moku-4.4.0.0-py3-none-any.whl",
       "source_page": "https://pypi.org/project/moku/4.4.0.0/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "MIT",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -850,7 +850,7 @@
       "sha256": "0a59a421a32580a009e8a1751345bf829631b990dc1794b80514ab722b435def",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/3c/a1/accf6d4f0c80c5d9ba9735d6b1550e444180599f34dec69ca01360f717ad/numpy-2.5.3-cp312-cp312-win_amd64.whl",
       "source_page": "https://pypi.org/project/numpy/2.5.3/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -948,7 +948,7 @@
       "sha256": "9195d967ec791692a04438115466764fb8b9a27b31f14a760437694f40d6b454",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/35/ea/a56b9fe5066f3537b7882f77e9c5dfb26d8c2eefdaed9b5fc73d57b4dc22/pydantic-2.14.1-py3-none-any.whl",
       "source_page": "https://pypi.org/project/pydantic/2.14.1/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "MIT",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -1032,7 +1032,7 @@
       "sha256": "7abb7c3e17362add64f8711b474dffac5e7b0e9245abdf992e9a44119b7aa4f5",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/32/36/4c242f81fdcbfa4fb62a5645f6af79191f4097a0577bd5460c24f19cc4ef/pyqtgraph-0.14.0-py3-none-any.whl",
       "source_page": "https://pypi.org/project/pyqtgraph/0.14.0/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "MIT",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -1046,7 +1046,7 @@
       "sha256": "c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl",
       "source_page": "https://pypi.org/project/pyserial/3.5/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "BSD",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -1060,7 +1060,7 @@
       "sha256": "3201d67e3c10be2eaedd3910ff0f02351eca7e88c95a291cde5e7f2f55ef207f",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/94/fe/4aea9d30300fff4cda9bb729c1363b9e1095a8544e0d6b57065465e16599/pyside6-6.11.2-cp310-abi3-win_amd64.whl",
       "source_page": "https://pypi.org/project/pyside6/6.11.2/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -1144,7 +1144,7 @@
       "sha256": "54f034adafd3e8d1858d57cdafec64e920444f4b84b31c9fd17487fbad0a197a",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/e4/a9/776da4f397003cca093659524c3526590522f81b642936838428c11274e6/pyvisa-1.16.2-py3-none-any.whl",
       "source_page": "https://pypi.org/project/pyvisa/1.16.2/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "The MIT License",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -1256,7 +1256,7 @@
       "sha256": "6ab0eba1c904455df621f9a6df3ca2bb896bab8670572d2bc4e37804ae91f19a",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/ce/6b/fee1b4814317e4664e318644c9c007676c65a71e5b2b9d3ac4121a94dc0a/shiboken6-6.11.2-cp310-abi3-win_amd64.whl",
       "source_page": "https://pypi.org/project/shiboken6/6.11.2/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -1284,7 +1284,7 @@
       "sha256": "478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/88/2e/947cfe02def9371c07cd5bf5b6b61c829e9aecb9904db02a66cfafbc1eec/starlette-1.10.0-py3-none-any.whl",
       "source_page": "https://pypi.org/project/starlette/1.10.0/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "BSD-3-Clause",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -1382,7 +1382,7 @@
       "sha256": "505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/38/0c/b54a4fdd7f90a3af8b02ebc9ce6712c2c208b7926a2f7bad95c33ebbe943/uvicorn-0.54.0-py3-none-any.whl",
       "source_page": "https://pypi.org/project/uvicorn/0.54.0/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "BSD-3-Clause",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"
@@ -1410,7 +1410,7 @@
       "sha256": "e80c8b82c8c41091eaea0076e296159742d64a0596c3588d6f7d8b8ea5747eb1",
       "source": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/5a/e8/d7d63ba8bc8ed924a801b1ccf53bd437a8baab529763e14d68cfd99c2f44/zeroconf-0.154.0-cp312-cp312-win_amd64.whl",
       "source_page": "https://pypi.org/project/zeroconf/0.154.0/",
-      "purpose": "desktop runtime and Agent integration",
+      "purpose": "direct desktop runtime dependency",
       "signature_status": "not_applicable: wheel verified by lock SHA256",
       "license": "LGPL-2.1-or-later",
       "validation": "installed version verified; wheel size/hash from uv.lock; clean-machine acceptance pending"

@@ -10,6 +10,8 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
+from release_gate import bundle_digest, release_evidence
+
 from lab_control.deployment.software_update import VERSION, Release
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +29,8 @@ def main():
     args.add_argument("bundle", type=Path)
     args.add_argument("output", type=Path)
     args.add_argument("--compiler", type=Path)
+    args.add_argument("--release", action="store_true", help="Produce a signable installer")
+    args.add_argument("--smoke-report", type=Path, help="Frozen report from check_desktop.py")
     options = args.parse_args()
     bundle = options.bundle.resolve(strict=True)
     if not (bundle / "LabControl.exe").is_file() or not (bundle / "_internal").is_dir():
@@ -36,6 +40,14 @@ def main():
     )
     if metadata.get("software_version") != VERSION or metadata.get("target") != "windows-x64":
         args.error("Bundle version or architecture does not match this installer")
+    if options.release != bool(options.smoke_report):
+        args.error("Use --release and --smoke-report together for a signable installer")
+    evidence = None
+    if options.release:
+        try:
+            evidence = release_evidence(bundle, options.smoke_report, VERSION)
+        except (OSError, ValueError, KeyError) as exc:
+            args.error(str(exc))
     default_compiler = (
         Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "NSIS/makensis.exe"
     )
@@ -52,7 +64,9 @@ def main():
         args.error("The inventoried NSIS compiler is v3.13")
     options.output.mkdir(parents=True, exist_ok=True)
     setup = options.output.resolve() / Release(VERSION, "", 0, "").filename
-    if setup.exists():
+    if not options.release:
+        setup = setup.with_suffix(".test.exe")
+    if setup.exists() or setup.with_suffix(".release.json").exists():
         args.error("Output exists; choose a new build directory")
     temp = ROOT / ".temp"
     temp.mkdir(exist_ok=True)
@@ -110,6 +124,11 @@ def main():
         )
     with setup.open("rb") as stream:
         sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    if evidence is not None:
+        if bundle_digest(bundle) != evidence["bundle_sha256"]:
+            raise ValueError("Bundle changed while compiling the installer")
+        with setup.with_suffix(".release.json").open("x", encoding="utf-8") as stream:
+            json.dump({**evidence, "installer_sha256": sha}, stream, indent=2)
     (setup.parent / "SHA256SUMS.txt").write_text(f"{sha}  {setup.name}\n", encoding="ascii")
     print(setup)
 

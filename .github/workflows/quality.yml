@@ -1,13 +1,19 @@
 name: Code quality
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 18 * * 0'
 
 permissions:
   contents: read
 
 jobs:
-  lint-and-types:
+  software-checks:
     runs-on: windows-2022
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,6 +21,17 @@ jobs:
           python-version: '3.12'
           architecture: x64
       - name: Prepare the locked development environment
-        run: ./scripts/setup-dev.ps1 -Python (Get-Command python.exe).Source
-      - name: Check formatting, lint and types
-        run: ./.venv-dev/Scripts/python.exe scripts/check_project.py --only lint types
+        run: ./scripts/setup-dev.ps1 -Build -Python (Get-Command python.exe).Source
+      - name: Check code, software tests, docs and deployment offline
+        run: ./.venv-dev/Scripts/python.exe scripts/check_project.py --report .temp/ci/software.json
+      - name: Check isolated wheel and frozen desktop
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: ./.venv-dev/Scripts/python.exe scripts/check_project.py --only deployment --desktop --report .temp/ci/desktop.json
+      - name: Retain offline check results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: software-check-reports
+          path: .temp/ci/*.json
+          include-hidden-files: true
+          retention-days: 14
