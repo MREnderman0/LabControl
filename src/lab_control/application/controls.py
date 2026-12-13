@@ -9,11 +9,6 @@ from lab_control.application.config import ConnectionConfig
 from lab_control.domain.instruments import AcquisitionRequest, CapabilitySet
 from lab_control.domain.workspace import CATEGORY_LABELS as CATEGORY_LABELS
 from lab_control.domain.workspace import slot_label as slot_label
-from lab_control.instruments.devices.microchip_53100a.profile import (
-    PHASE_NOISE_DURATION,
-    PHASE_NOISE_POINTS,
-    PHASE_NOISE_SAMPLE_RATE,
-)
 from lab_control.instruments.registry import DEVICE_DEFINITIONS, PROFILES, describe
 
 MEASUREMENT_CATEGORIES = {
@@ -575,7 +570,8 @@ def data_sources(config: ConnectionConfig) -> tuple[DataSource, ...]:
                     request_defaults={"allow_setup": False, "initiate": False},
                 )
             )
-        if "timed_phase" in available:
+        timed = definition.timed_phase if definition else None
+        if "timed_phase" in available and timed is not None:
             result.append(
                 DataSource(
                     "phase_noise_capture",
@@ -584,11 +580,11 @@ def data_sources(config: ConnectionConfig) -> tuple[DataSource, ...]:
                     "",
                     request_defaults={
                         "kind": "timed_phase",
-                        "points": PHASE_NOISE_POINTS,
+                        "points": timed.points,
                         "initiate": True,
                         "confirmed": True,
-                        "sample_rate": PHASE_NOISE_SAMPLE_RATE,
-                        "duration": PHASE_NOISE_DURATION,
+                        "sample_rate": timed.sample_rate,
+                        "duration": timed.duration,
                     },
                 )
             )

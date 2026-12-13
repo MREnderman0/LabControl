@@ -16,6 +16,12 @@ def _verify(*args, **kwargs):
     return verify(*args, **kwargs)
 
 
+def _round_panel(controller, plot, selector):
+    from .workspace import FspnPanel
+
+    return FspnPanel(controller, plot, selector)
+
+
 DEFINITION = DeviceDefinition(
     profile(),
     Fspn26Adapter,
@@ -28,6 +34,7 @@ DEFINITION = DeviceDefinition(
     acquisition_kinds=("trace",),
     management_surface=True,
     monitoring_surface=False,
+    phase_round_panel_factory=_round_panel,
     acquisition_initiate_editable=False,
     metric_profiles=(PHASE_NOISE_AT_OFFSET_PROFILE,),
     offline_processing=ProcessingProfile("frames"),

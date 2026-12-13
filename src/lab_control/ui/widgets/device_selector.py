@@ -8,6 +8,7 @@ from lab_control.application.bulk_connection import device_label
 from lab_control.application.catalog import instrument_categories, instrument_category, surface_applicable
 from lab_control.application.controls import CATEGORY_LABELS
 from lab_control.domain.workspace import channel_label
+from lab_control.instruments.registry import DEVICE_DEFINITIONS
 from lab_control.ui.controller import WorkspaceController, display_connection_state, state_label
 from lab_control.ui.kit import icons, paint_device_card, style_button
 from lab_control.ui.widgets.workspace_combo import WorkspaceComboBox
@@ -135,6 +136,25 @@ class DeviceSelector(QWidget):
             record for record in records if self.surface is None or surface_applicable(record, self.surface)
         )
 
+    def _requires_navigation(self, record: dict) -> bool:
+        if self.bound_device or len(instrument_categories(record)) > 1:
+            return True
+        if not self.surface:
+            return False
+        definition = DEVICE_DEFINITIONS.get(record.get("adapterId", ""))
+        return not surface_applicable(record, self.surface) or bool(
+            definition and definition.role_page_factory and self.category in definition.role_categories
+        )
+
+    def matches_device(self, device_id: str) -> bool:
+        """The displayed selection and any fixed page binding must agree."""
+        return bool(
+            device_id
+            and self.device_id == device_id
+            and self.combo.currentData() == device_id
+            and self.bound_device in ("", device_id)
+        )
+
     def refresh(self) -> None:
         records = sorted(self._records(), key=lambda r: len(instrument_categories(r)))
         entries = []
@@ -148,20 +168,21 @@ class DeviceSelector(QWidget):
             entries.append(((slot_name + " · " if slot else "") + label + suffix, entry["id"]))
         signature = tuple(entries)
         if signature != self.signature:
-            initial = (
-                self.signature is None
-                and not self.bound_device
-                and bool(records)
-                and len(instrument_categories(records[0])) == 1
-                and (not self.surface or surface_applicable(records[0], self.surface))
-            )
+            initial = self.signature is None and bool(records) and not self._requires_navigation(records[0])
             self.signature = signature
-            self.combo.replace_items(entries, select_first=initial)
             if self.bound_device:
-                index = self.combo.findData(self.bound_device)
-                self.device_id = self.bound_device if index >= 0 else ""
+                # A cached role page always owns one device, including across reconnects.
+                previous = self.device_id
                 with QSignalBlocker(self.combo):
+                    self.combo.replace_items(entries)
+                    index = self.combo.findData(self.bound_device)
                     self.combo.setCurrentIndex(index)
+                self.device_id = self.bound_device if index >= 0 else ""
+                if previous != self.device_id:
+                    self._names_key = None
+                    self.selected.emit(self.device_id)
+            else:
+                self.combo.replace_items(entries, select_first=initial)
         self.combo.setPlaceholderText("选择已连接设备" if entries else "暂无已连接设备")
         record = self.controller.records.get(self.device_id)
         self.connect_button.setVisible(not bool(self.device_id))
@@ -197,12 +218,18 @@ class DeviceSelector(QWidget):
             state = self.controller.states.get(self.device_id, {})
             connection = display_connection_state(state)
             name = record.get("displayName") or ""
+            resource = record["config"]["resource"]
+            # Simulated sessions have no real address; the card never shows a bare mock:// string.
+            simulated = str(resource).startswith("mock://")
+            location = ("" if "模拟" in name else "模拟设备") if simulated else resource
+            if str(serial).startswith("mock://"):
+                serial = "未识别"
             subtitle = " · ".join(
                 value
                 for value in (
                     identity.get("manufacturer") or "",
                     name if name and name != model else "",
-                    serial if serial != "未识别" else record["config"]["resource"],
+                    serial if serial != "未识别" else location,
                     slots.label(slot, self.controller.mode) if slot else "槽位未绑定",
                 )
                 if value
@@ -231,11 +258,7 @@ class DeviceSelector(QWidget):
         if device_id == self.device_id:
             return
         record = self.controller.records.get(device_id)
-        if record and (
-            self.bound_device
-            or len(instrument_categories(record)) > 1
-            or (self.surface and not surface_applicable(record, self.surface))
-        ):
+        if record and self._requires_navigation(record):
             with QSignalBlocker(self.combo):
                 self.combo.setCurrentIndex(self.combo.findData(self.device_id))
             self.controller.navigate.emit("仪器测控", self.category, device_id)

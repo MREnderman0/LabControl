@@ -146,10 +146,6 @@ class MonitoringPage(QWidget):
         self.scan_channels_label.setObjectName("rangeHint")
         settings.addWidget(self.scan_channels_label)
         self.initiate = QCheckBox("读取前执行单次采集")
-        self.initiate.setToolTip(
-            "点击单次读取或开始监测后按所选方式执行。Pico 必须启动采集；"
-            "3458A 读取存储可能停止内部记录。其他设备默认读取现有数据。"
-        )
         settings.addWidget(self.initiate)
         self.plot = LivePlot()
         self.plot.plot.frame_save_provider = lambda: page_frame.displayed_frame_saver(
@@ -272,6 +268,10 @@ class MonitoringPage(QWidget):
             self.channel_row.addStretch()
             self.initiate.setChecked(bool(definition and definition.acquisition_initiate_default))
             self.initiate.setEnabled(definition is None or definition.acquisition_initiate_editable)
+            self.initiate.setToolTip(
+                "点击单次读取或开始监测后按所选方式执行。"
+                + (definition.acquisition_initiate_note if definition else "")
+            )
         self.plot.reset()
         self.source_changed()
         self.form.set_device(device_id, self.selector.channel.currentData() or 1)

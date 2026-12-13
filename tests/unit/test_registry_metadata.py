@@ -61,6 +61,13 @@ def test_catalog_is_the_only_registration_source_and_sdk_metadata_never_loads_dr
         assert registry.describe(ConnectionConfig("metadata://test", adapter_id)).operations
 
 
+def test_deprecated_profile_imports_still_resolve():
+    from lab_control.instruments.oscilloscopes import BOOL, RTM_SOURCE, rs_scope
+
+    assert BOOL.kind == "boolean" and RTM_SOURCE.startswith("https://")
+    assert rs_scope().adapter_id == "rs.rtm3004"
+
+
 def test_legacy_sdk_and_profile_imports_resolve_to_model_implementations():
     from lab_control.instruments.optical import PowerMeterAdapter
     from lab_control.instruments.pico import PicoAdapter

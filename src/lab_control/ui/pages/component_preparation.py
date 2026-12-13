@@ -91,8 +91,6 @@ class ComponentPreparationPanel(QWidget):
         for definition in load_definitions().values():
             self.device_choice.addItem(definition.documentation.title, list(definition.deployment_components))
         for label, keys in (
-            ("PicoScope 6404E / PicoSDK", ["pico-sdk"]),
-            ("Thorlabs PM100D / TLPMX", ["thorlabs-opm"]),
             ("通用 VISA 设备（USB / LAN）", ["rs-visa"]),
             ("GPIB 接口（另需核对控制器型号）", ["rs-visa", "gpib-interface"]),
             ("串口接口（另需核对转换器型号）", ["serial-interface"]),

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from lab_control.application.acquisition_pipeline import validate_displayed_batch
 from lab_control.domain.instruments import DeviceError
 from lab_control.domain.oscilloscope import COLORS, ScopeDisplay, engineering
+from lab_control.instruments.registry import DEVICE_DEFINITIONS
 from lab_control.ui.kit import Dot, IconButton, icons, set_property
 from lab_control.ui.pages.monitoring.plot import LivePlot
 from lab_control.ui.styles import tokens as tk
@@ -441,23 +442,11 @@ class OscilloscopePlot(LivePlot):
     def display_spec(self, measurement, batch):
         if "scope_display" in measurement.metadata:
             return ScopeDisplay.parse(measurement.metadata["scope_display"])
-        if batch.identity.model.upper() != "6404E":
-            return None
-        config = batch.configuration
-        settings = config.get("channels", {})
-        channel = settings.get(measurement.channel, settings.get(str(measurement.channel)))
-        if channel is None or measurement.axis is None or not len(measurement.axis):
-            return None
-        start, stop = float(measurement.axis[0]), float(measurement.axis[-1])
-        duration = stop - start if len(measurement.axis) > 1 else config["sample_interval_s"]
-        return ScopeDisplay.parse(
-            dict(
-                units_per_div=float(channel["range"]) / 4,
-                reference_value=-float(channel["offset"]),
-                seconds_per_div=duration / 10,
-                time_center=(start + stop) / 2,
-            )
-        )
+        model = batch.identity.model.upper()
+        for definition in DEVICE_DEFINITIONS.values():
+            if definition.scope_display and definition.model and model in definition.model.models:
+                return definition.scope_display(measurement, batch)
+        return None
 
     def show_frame(self, frame, source, channels) -> None:
         wanted = tuple(m for m in frame.batch.measurements if m.channel in channels)

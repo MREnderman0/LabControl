@@ -4,11 +4,21 @@ from pathlib import Path
 
 from lab_control.domain.phase_noise_metrics import PHASE_NOISE_AT_OFFSET_PROFILE
 from lab_control.domain.processing import ProcessingProfile
-from lab_control.instruments.devices.definition import DeviceDefinition, DeviceDocumentation
+from lab_control.instruments.devices.definition import (
+    DeviceDefinition,
+    DeviceDocumentation,
+    TimedPhaseDefaults,
+)
 
 from .adapter import Microchip53100AAdapter, create
 from .discovery import PENDING_DISPLAY_NAME, UsbDiscoveryProvider
-from .profile import capability_schema, profile
+from .profile import (
+    PHASE_NOISE_DURATION,
+    PHASE_NOISE_POINTS,
+    PHASE_NOISE_SAMPLE_RATE,
+    capability_schema,
+    profile,
+)
 
 DEFINITION = DeviceDefinition(
     profile(),
@@ -29,6 +39,7 @@ DEFINITION = DeviceDefinition(
     acquisition_initiate_editable=False,
     management_surface=True,
     monitoring_surface=False,
+    timed_phase=TimedPhaseDefaults(PHASE_NOISE_POINTS, PHASE_NOISE_SAMPLE_RATE, PHASE_NOISE_DURATION),
     pending_display_name=PENDING_DISPLAY_NAME,
     metric_profiles=(PHASE_NOISE_AT_OFFSET_PROFILE,),
 )

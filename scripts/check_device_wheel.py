@@ -15,6 +15,7 @@ SMOKE = r"""
 import importlib
 import importlib.util
 import json
+import os
 import socket
 import sys
 from pathlib import Path
@@ -22,13 +23,19 @@ from pathlib import Path
 import ctypes
 import pyvisa
 
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
 def forbidden(*args, **kwargs):
     raise AssertionError("Metadata inspection attempted hardware access")
 
-ctypes.CDLL = forbidden
-ctypes.WinDLL = forbidden
 pyvisa.ResourceManager = forbidden
 socket.create_connection = forbidden
+# PyQtGraph imports Windows console bindings via ctypes. Prime only the
+# third-party UI stack before blocking DLL loads and adding the isolated wheel.
+import PySide6.QtWidgets
+import pyqtgraph
+ctypes.CDLL = forbidden
+ctypes.WinDLL = forbidden
 root = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(root))
 import lab_control
@@ -39,9 +46,21 @@ from lab_control.transport.base import MockTransport
 
 assert Path(lab_control.__file__).resolve().is_relative_to(root)
 registry.transport_for = forbidden
+assert "lab_control.ui" not in sys.modules, "Registry import loaded the desktop UI"
+# A physical uninstall must leave both entry points importable in a fresh process.
+# Import classes only: no QApplication, runtime, connection, or discovery.
+from lab_control.application.controls import data_sources
+from lab_control.cli.main import main
+from lab_control.ui.real_window import RealWindow
+assert callable(main) and callable(RealWindow)
 for definition in registry.DEVICE_DEFINITIONS.values():
+    workspace = "lab_control.instruments.devices." + definition.root.name + ".workspace"
+    assert workspace not in sys.modules, "Eagerly imported " + workspace
+    if (definition.root / "workspace.py").is_file():
+        importlib.import_module(workspace)
     config = ConnectionConfig("metadata://test", definition.adapter_id)
     assert registry.describe(config).operations
+    data_sources(config)
     transport = MockTransport([])
     if definition.adapter_type is not None:
         assert type(registry.build_scpi_adapter(config, transport)) is definition.adapter_type
@@ -70,7 +89,8 @@ for definition in registry.DEVICE_DEFINITIONS.values():
         assert evidence["project_head"].startswith("Installed package")
 removed = sys.argv[2]
 if removed:
-    assert removed not in registry.PROFILES
+    assert removed not in registry.DEVICE_DEFINITIONS
+    assert removed not in registry.PROFILES and removed not in registry.SDK_ADAPTERS
     try:
         registry.create_adapter(ConnectionConfig("USB::UNAVAILABLE", removed), None)
     except Unsupported:
@@ -88,9 +108,28 @@ def smoke(root: Path, removed: str = "") -> dict:
         capture_output=True,
         text=True,
         timeout=30,
-        check=True,
     )
+    if completed.returncode:
+        raise RuntimeError(f"Isolated import failed (removed={removed!r}):\n{completed.stderr}")
     return json.loads(completed.stdout)
+
+
+def check_contents(archive: zipfile.ZipFile, src: Path) -> None:
+    """Catch removed modules, stale assets and incomplete source distributions before import."""
+    contents = [
+        name for name in archive.namelist() if name.startswith("lab_control/") and not name.endswith("/")
+    ]
+    if len(contents) != len(set(contents)):
+        raise ValueError("Duplicate wheel paths")
+    for name in contents:
+        source = (src / name).resolve()
+        if not source.is_relative_to((src / "lab_control").resolve()) or not source.is_file():
+            raise ValueError(f"Unexpected wheel file: {name}")
+        if archive.read(name) != source.read_bytes():
+            raise ValueError(f"Wheel file differs from source: {name}")
+    expected = {file.relative_to(src).as_posix() for file in (src / "lab_control").rglob("*.py")}
+    if missing := expected.difference(contents):
+        raise ValueError(f"Missing wheel modules: {sorted(missing)}")
 
 
 def main() -> int:
@@ -102,6 +141,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="device-wheel-", dir=scratch) as temporary:
         root = Path(temporary).resolve()
         with zipfile.ZipFile(args.wheel) as archive:
+            check_contents(archive, Path(__file__).resolve().parents[1] / "src")
             for name in archive.namelist():
                 if not (root / name).resolve().is_relative_to(root):
                     raise ValueError("Unsafe wheel member")

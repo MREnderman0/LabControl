@@ -20,22 +20,15 @@ from PySide6.QtWidgets import (
 )
 
 from lab_control.domain.instruments import AcquisitionRequest, DeviceError
-from lab_control.instruments.devices.microchip_53100a.profile import (
-    PHASE_NOISE_DURATION,
-    PHASE_NOISE_POINTS,
-    PHASE_NOISE_SAMPLE_RATE,
-)
+from lab_control.instruments.devices.definition import TimedPhaseDefaults
+from lab_control.instruments.registry import DEVICE_DEFINITIONS
 from lab_control.storage.layout import raw_folder
 from lab_control.storage.recording import read_frames
 from lab_control.ui.kit import style_button
-from lab_control.ui.pages.device_control.fspn import FspnPanel
 from lab_control.ui.pages.monitoring.recording_state import update_recording_frame
 from lab_control.ui.styles import tokens as tk
 from lab_control.ui.widgets.device_selector import DeviceSelector
 from lab_control.ui.widgets.plot_export import InstrumentMenuCanvas
-
-SAMPLE_RATE = PHASE_NOISE_SAMPLE_RATE
-DURATION = PHASE_NOISE_DURATION
 
 
 def load_results(folder: Path) -> dict[str, tuple[np.ndarray, np.ndarray]]:
@@ -93,7 +86,7 @@ class PhaseNoisePage(QWidget):
         self.outcomes: dict[str, str] = {}
         self.results: dict[str, dict] = {}
         self.run_tokens: dict[str, int] = {}
-        layout = QVBoxLayout(self)
+        layout = self.page_layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(14)
         header = QHBoxLayout()
@@ -102,7 +95,7 @@ class PhaseNoisePage(QWidget):
             controller, "phase_noise_analyzer", self, compact=True, surface="management"
         )
         header.addWidget(self.selector, 1)
-        self.start_button = QPushButton("一键采集 · 1 分钟")
+        self.start_button = QPushButton("一键采集")
         style_button(self.start_button, "primary", "play")
         self.start_button.setProperty("buttonSize", "compact")
         self.start_button.clicked.connect(self.start)
@@ -118,9 +111,9 @@ class PhaseNoisePage(QWidget):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(14)
         layout.addWidget(self.legacy_body, 1)
-        self.fspn = FspnPanel(controller, self.plot, self.selector)
-        self.fspn.hide()
-        layout.addWidget(self.fspn, 1)
+        self.round_panels = {}
+        self.round_panel = None
+        self.timed: TimedPhaseDefaults | None = None
         self.chart_frame = QFrame()
         self.chart_frame.setObjectName("spectrumChart")
         charts = QVBoxLayout(self.chart_frame)
@@ -176,17 +169,18 @@ class PhaseNoisePage(QWidget):
         form = QFormLayout(self.timing_form)
         form.setContentsMargins(0, 0, 0, 0)
         form.setVerticalSpacing(8)
-        for label, value in (
-            ("DUT 频率", "Auto"),
-            ("参考频率", "Auto"),
-            ("相位采样率", "1,000 点/秒"),
-            ("采集时长", "1 分钟（60 秒）"),
+        self.rate_label = QLabel()
+        self.duration_label = QLabel()
+        for label, val_label in (
+            ("DUT 频率", QLabel("Auto")),
+            ("参考频率", QLabel("Auto")),
+            ("相位采样率", self.rate_label),
+            ("采集时长", self.duration_label),
         ):
-            val_label = QLabel(value)
             val_label.setObjectName("scopeControlValue")
             form.addRow(label, val_label)
         controls.addWidget(self.timing_form)
-        self.estimate = QLabel("预计 60,001 点，覆盖完整 60 秒。\n时长从首个有效相位点开始计算。")
+        self.estimate = QLabel()
         self.estimate.setWordWrap(True)
         self.estimate.setObjectName("mutedText")
         controls.addWidget(self.estimate)
@@ -260,8 +254,12 @@ class PhaseNoisePage(QWidget):
         self.device_id, self.last_event = device_id, None
         self.supported = False
         self.passive = False
+        adapter = self.controller.records.get(device_id, {}).get("adapterId", "")
+        definition = DEVICE_DEFINITIONS.get(adapter)
+        self.timed = definition.timed_phase if definition else None
+        factory = definition.phase_round_panel_factory if definition else None
         native = False
-        if device_id:
+        if device_id and factory is not None:
             try:
                 native = any(
                     op.name == "phase_noise_round" and op.available
@@ -269,13 +267,21 @@ class PhaseNoisePage(QWidget):
                 )
             except DeviceError:
                 pass
-        self.native = native
         for widget in (self.legacy_body, self.notice, self.start_button, self.stop_button):
             widget.setVisible(not native)
-        self.fspn.setVisible(native)
-        self.fspn.select(device_id if native else "")
-        if native:
-            self.fspn.update_actions()
+        if native and factory is not None and adapter not in self.round_panels:
+            panel = factory(self.controller, self.plot, self.selector)
+            self.page_layout.insertWidget(2, panel, 1)
+            self.round_panels[adapter] = panel
+        current = self.round_panels.get(adapter) if native else None
+        if self.round_panel is not None and self.round_panel is not current:
+            self.round_panel.hide()
+            self.round_panel.select("")
+        self.round_panel = current
+        if self.round_panel is not None:
+            self.round_panel.show()
+            self.round_panel.select(device_id)
+            self.round_panel.update_actions()
             return
         if device_id:
             try:
@@ -283,16 +289,27 @@ class PhaseNoisePage(QWidget):
                 self.passive = any(
                     cap.name == "phase_noise_trace" and cap.available for cap in caps.operations
                 )
-                if not self.passive:
+                if not self.passive and self.timed:
                     caps.get("timed_phase")
-                    caps.get("sample_rate").parameters["value"].validate("sample_rate", SAMPLE_RATE)
-                self.supported = True
+                    caps.get("sample_rate").parameters["value"].validate(
+                        "sample_rate", self.timed.sample_rate
+                    )
+                self.supported = self.passive or self.timed is not None
             except DeviceError:
                 pass
-        self.start_button.setText("读取当前相噪曲线" if self.passive else "一键采集 · 1 分钟")
+        self.start_button.setText("读取当前相噪曲线" if self.passive else "一键采集")
+        if self.timed:
+            rate, seconds = self.timed.sample_rate, self.timed.duration
+            duration = f"{seconds // 60} 分钟" if seconds % 60 == 0 else f"{seconds} 秒"
+            self.start_button.setText(f"一键采集 · {duration}")
+            self.rate_label.setText(f"{rate:,} 点/秒")
+            self.duration_label.setText(f"{duration}（{seconds} 秒）" if seconds % 60 == 0 else duration)
+            self.estimate.setText(
+                f"预计 {rate * seconds + 1:,} 点，覆盖完整 {seconds} 秒。\n时长从首个有效相位点开始计算。"
+            )
         self.stop_button.setText("取消读取" if self.passive else "提前停止")
         for widget in (self.timing_form, self.estimate, self.stability_plot, self.progress):
-            widget.setVisible(not self.passive)
+            widget.setVisible(not self.passive and self.timed is not None)
         self.tabs.setTabVisible(self.tabs.indexOf(self.phase_plot), not self.passive)
         self.pn_plot.getPlotItem().legend.setVisible(not self.passive)
         self.note.setText(
@@ -306,25 +323,26 @@ class PhaseNoisePage(QWidget):
         self.refresh()
 
     def start(self):
-        if not self.device_id or self.device_id in self.starting:
+        if not self.device_id or self.device_id in self.starting or not self.supported:
             return
         key = self.device_id
         token = self.run_tokens.get(key, 0) + 1
         try:
             self.controller.ensure_applicable(key)
             passive = self.passive
-            request = (
-                AcquisitionRequest("trace", allow_setup=False)
-                if passive
-                else AcquisitionRequest(
+            if passive:
+                request = AcquisitionRequest("trace", allow_setup=False)
+            elif self.timed is not None:
+                request = AcquisitionRequest(
                     "timed_phase",
-                    points=PHASE_NOISE_POINTS,
+                    points=self.timed.points,
                     initiate=True,
                     confirmed=True,
-                    sample_rate=SAMPLE_RATE,
-                    duration=DURATION,
+                    sample_rate=self.timed.sample_rate,
+                    duration=self.timed.duration,
                 )
-            )
+            else:
+                return
             self.controller.clear_recorded_frame(key)
             future = self.controller.runtime.sessions.start_acquisition(
                 key, request, mode=self.controller.mode, count=1 if passive else None
@@ -398,8 +416,8 @@ class PhaseNoisePage(QWidget):
     def refresh(self):
         if not self.isVisible():
             return
-        if self.native:
-            self.fspn.update_actions()
+        if self.round_panel is not None:
+            self.round_panel.update_actions()
             return
         state = self.controller.states.get(self.device_id, {})
         active = state.get("activeTask") == "continuous_acquisition"
@@ -435,7 +453,7 @@ class PhaseNoisePage(QWidget):
         self.refresh_frame(self.device_id)
 
     def refresh_frame(self, key):
-        if not self.isVisible() or key != self.device_id or self.passive or self.native:
+        if not self.isVisible() or key != self.device_id or self.passive or self.round_panel is not None:
             return
         event = self.controller.recorded_frame(key)
         if event is None or event is self.last_event:

@@ -23,4 +23,5 @@ DEFINITION = DeviceDefinition(
     transport_factory=create_transport,
     acquisition_initiate_default=True,
     acquisition_requires_confirmation=True,
+    acquisition_initiate_note="3458A 读取存储可能停止内部记录。",
 )

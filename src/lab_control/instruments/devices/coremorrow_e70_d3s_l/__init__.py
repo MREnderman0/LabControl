@@ -12,9 +12,7 @@ from .profile import capability_schema, channel_capability_schema, profile
 def management_page(controller, device_id, category):
     from lab_control.ui.pages.device_control.power_supply import PowerSupplyPage
 
-    page = PowerSupplyPage(controller, surface="management")
-    page.selector.select(device_id)
-    return page
+    return PowerSupplyPage(controller, surface="management", bound_device=device_id)
 
 
 DEFINITION = DeviceDefinition(

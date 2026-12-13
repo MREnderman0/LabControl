@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 import tarfile
+from io import BufferedReader
 from pathlib import Path
+from typing import cast
 
 from lab_control.domain.instruments import DeviceError
 
@@ -52,14 +54,18 @@ def ensure_image(api, name, item_id, slot_index):
         digest = manifest["bitstreams"][filename]
         if checksums.get(name) != digest:
             with tarfile.open(package, "r") as archive:
-                item = json.load(archive.extractfile("MANIFEST"))["items"][0]
+                manifest_file = archive.extractfile("MANIFEST")
+                if manifest_file is None:
+                    raise DeviceError(f"厂商功能包清单无效：{filename}")
+                item = json.load(manifest_file)["items"][0]
                 payload = archive.extractfile(name)
                 if (
-                    item["_id"] != item_id
+                    payload is None
+                    or item["_id"] != item_id
                     or (slot_index is not None and item.get("slot") != slot_index)
                     or str(item["version"]) != str(build)
                     or item["sha256"] != digest
-                    or hashlib.file_digest(payload, "sha256").hexdigest() != digest
+                    or hashlib.file_digest(cast(BufferedReader, payload), "sha256").hexdigest() != digest
                 ):
                     raise DeviceError(f"厂商功能包校验失败：{filename}")
             api.call("POST", f"bitstreams/upload/{filename}", package.read_bytes())

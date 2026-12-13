@@ -1,4 +1,7 @@
 import json
+import runpy
+import shutil
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +11,28 @@ from lab_control.cli.main import main
 from lab_control.domain.instruments import Unsupported
 from lab_control.instruments import registry
 from lab_control.ui.real_window import RealWindow, category_for
+
+
+def test_desktop_and_cli_cold_import_without_optional_panels(tmp_path):
+    """Dropping registry entries alone leaves existing modules in sys.modules."""
+    root = Path(__file__).resolve().parents[2]
+    removed = ("microchip.53100a", "rs.fspn26", "pico.6404e")
+    packages = [registry.DEVICE_DEFINITIONS[key].root.name for key in removed]
+    isolated = tmp_path / "lab_control"
+    shutil.copytree(
+        root / "src/lab_control",
+        isolated,
+        ignore=shutil.ignore_patterns("__pycache__", *packages),
+    )
+    catalog = isolated / "instruments/devices/catalog.py"
+    source = catalog.read_text(encoding="utf-8")
+    for package in packages:
+        assert not (catalog.parent / package).exists()
+        source = source.replace(f'    "lab_control.instruments.devices.{package}",\n', "")
+    catalog.write_text(source, encoding="utf-8")
+    smoke = runpy.run_path(str(root / "scripts/check_device_wheel.py"))["smoke"]
+    result = smoke(tmp_path, removed[0])
+    assert set(result["modules"]) == set(registry.DEVICE_DEFINITIONS) - set(removed)
 
 
 @pytest.mark.parametrize("removed", tuple(registry.DEVICE_DEFINITIONS))

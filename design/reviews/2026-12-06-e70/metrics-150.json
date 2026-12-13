@@ -10,22 +10,34 @@
         0,
         0,
         330,
-        346
+        351
       ],
       [
         342,
         0,
         329,
-        346
+        351
       ],
       [
         683,
         0,
         330,
-        346
+        351
       ]
     ],
-    "horizontal_scroll": false
+    "row_tops": {
+      "readout": [
+        65
+      ],
+      "range_bar": [
+        130
+      ],
+      "footer": [
+        308
+      ]
+    },
+    "horizontal_scroll": false,
+    "vertical_scroll": false
   },
   {
     "window": [
@@ -38,21 +50,33 @@
         0,
         0,
         383,
-        346
+        351
       ],
       [
         395,
         0,
         383,
-        346
+        351
       ],
       [
         790,
         0,
         383,
-        346
+        351
       ]
     ],
-    "horizontal_scroll": false
+    "row_tops": {
+      "readout": [
+        65
+      ],
+      "range_bar": [
+        130
+      ],
+      "footer": [
+        308
+      ]
+    },
+    "horizontal_scroll": false,
+    "vertical_scroll": false
   }
 ]

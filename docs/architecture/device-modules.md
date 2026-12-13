@@ -20,7 +20,19 @@
 
 非 SCPI 型号可声明可选 `factory`、`capability_schema` 和只读 `discovery_factory`。公共运行时只调用已注册元数据，不写入型号命令或启动型号服务；发现入口只返回候选、观察来源和驱动错误。服务生命周期与身份边界留在型号包，工厂仅在显式连接且公共资源锁取得后运行。连接配置的可选 `usb_instance_id` 也参与资产占用锁；旧配置缺少新增字段时保留原路线。
 
-型号界面遵循[前端设计规范](frontend-design-system.md)。型号包默认不含界面代码：参数、数据源和通道通过能力与元数据交给公共类别页显示，新操作的中文名补在 `application/controls.py` 的展示表。工作流无法映射到类别页时，可注册 `role_page_factory` 和 `role_categories`，由公共导航按“设备 + 类别”打开型号专属页。工厂函数内延迟导入页面，注册表加载不得创建界面。专属页只用 `ui/kit/` 组件、共享控件和仪器页骨架，型号包不放 QSS、颜色、字体或尺寸常量。同类型号也会用到的控件放在公共页或组件库，不放在型号包里。
+型号界面遵循[前端设计规范](frontend-design-system.md)。参数、数据源和通道优先通过能力与元数据交给公共类别页显示，新操作的中文名补在 `application/controls.py` 的展示表。专属界面使用 `ui/kit/` 组件、共享控件和仪器页骨架，型号包不放 QSS、颜色、字体或尺寸常量。按实际差异选择接入方式。
+
+| 需要表达的差异 | 型号包维护的内容 | 公共层职责 |
+| --- | --- | --- |
+| 有限采集的默认值 | 53100A 在 `timed_phase` 中引用本包已验证的点数、采样率和时长 | 数据源说明与相噪页共用同一组默认值 |
+| 公共页中的专属操作 | FSPN26 的 `phase_round_panel_factory`、Pico 6404E 的 `draft_scope_controls_factory` 在调用时导入本包 `workspace.py` | 类别页负责共享布局和生命周期，通过注册项创建控件 |
+| 仪器特有的显示规则 | SDK 型号可用纯函数 `scope_display` 解释帧内的通道量程与偏置，用 `acquisition_initiate_note` 声明操作提示 | 优先使用帧中已有的标准显示坐标，缺失时按已注册型号解释，按当前设备展示提示 |
+| 整页需要绑定设备 | 注册 `role_page_factory`，多角色设备另声明 `role_categories`。E70 复用电源页，Moku:Pro 提供本包角色页 | 导航按设备与类别缓存页面，切换设备时重新核对页面、选择器和设备标识 |
+| 驱动或运行库的准备入口 | 在 `deployment_components` 声明组件 ID | 环境准备页按注册的组件清单显示入口 |
+
+型号工厂只在使用时导入界面。注册表加载不得导入工作区、创建控件、打开设备或加载厂商运行库。已绑定的专属页不能就地改绑另一台设备，单角色设备也走同一导航。确认对话框关闭后再次核对当前目标，目标已变化时取消该次提交。
+
+跨型号联测放在顶层 `tests/integration/`，兼容导入测试放在顶层 `tests/unit/`。历史 `instruments/` 下按类别聚合的模块和 `ui/pages/monitoring/phase_noise.py` 保留旧调用入口。新增代码从注册表、共享契约或本型号包导入。包内测试也要遵守型号隔离规则。
 
 型号可通过 `management_surface=True, monitoring_surface=False` 声明仅在设备管理提供有限采集页面；也可通过 `monitoring_only=True` 声明只提供监测/记录界面，公共导航及管理设备选择据此过滤，不影响显式兼容层参数 API。扫描列表能力以 `acquisition_channel_selection="scan_list"` 和缓存的 `acquisition_channels` 声明；公共扫描监测页据此显示完整通道，不包含型号命令或输入配置写入。
 
@@ -70,7 +82,10 @@ MCP 控制端根据通道能力、参数定义及实验授权呈现可写设置�
 .venv-dev\Scripts\python.exe scripts/generate_device_docs.py --check
 .venv-dev\Scripts\python.exe scripts/check_docs.py
 .venv-dev\Scripts\uv.exe build --offline --python .venv-dev\Scripts\python.exe --no-python-downloads --out-dir dist
-.venv-dev\Scripts\python.exe scripts/check_device_wheel.py dist/labcontrol-0.3.0-py3-none-any.whl
+$wheel = Get-ChildItem -LiteralPath dist -Filter 'labcontrol-*.whl' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+.venv-dev\Scripts\python.exe scripts/check_device_wheel.py $wheel.FullName
 ```
 
-pytest 已包含型号包内测试。构建必须包含兼容实现、README 和脱敏样本，且安装后的注册、能力读取不依赖源码工作目录、SDK 或硬件。自动化的移除测试用临时注册表/隔离副本执行，不删除工作目录或现场数据。
+pytest 已包含型号包内测试。[结构检查](../../tests/unit/test_device_packages.py)会解析绝对导入和相对导入，拦截型号包之间的依赖以及公共页面对具体型号的引用。构建必须包含兼容实现、README 和脱敏样本，且安装后的注册、能力读取不依赖源码工作目录、SDK 或硬件。
+
+[构建检查](../../scripts/check_device_wheel.py)在临时副本中依次撤销单个型号注册并移开对应目录，每次用新进程导入注册表、CLI、桌面入口和剩余型号的工作区，核对旧配置在打开资源前被拒绝。检查只导入界面类，不启动应用，不删除工作目录或现场数据。

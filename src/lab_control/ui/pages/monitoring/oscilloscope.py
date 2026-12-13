@@ -20,13 +20,14 @@ from lab_control.domain.frames import immutable_batch
 from lab_control.domain.instruments import AcquisitionRequest
 from lab_control.domain.oscilloscope import ScopeDisplay, engineering
 from lab_control.domain.waveform_coverage import mark_coverage
+from lab_control.instruments.registry import DEVICE_DEFINITIONS
 from lab_control.instruments.scope_single import SingleCapture
 from lab_control.ui.controller import state_label
 from lab_control.ui.kit import Dot, EmptyState, IconButton, PageHeader, ReadoutStrip, icons
 from lab_control.ui.pages.monitoring.connection import refresh_reconnect_button
 from lab_control.ui.pages.monitoring.oscilloscope_controls import OscilloscopeControls, ScopeSlider
+from lab_control.ui.pages.monitoring.oscilloscope_drafts import DraftScopeControls
 from lab_control.ui.pages.monitoring.oscilloscope_plot import OscilloscopePlot
-from lab_control.ui.pages.monitoring.pico_scope_controls import PicoScopeControls
 from lab_control.ui.pages.monitoring.recording_state import (
     RecordingButton,
     recording_phase,
@@ -56,8 +57,8 @@ class OscilloscopeMonitoringPage(QWidget):
         super().__init__(parent)
         self.controller = controller
         self.device_id, self.mode = "", controller.mode
-        self.pico_drafts: dict[tuple[str, str], dict] = {}
-        self.controls: OscilloscopeControls | PicoScopeControls | None = None
+        self.capture_drafts: dict[tuple[str, str], dict] = {}
+        self.controls: OscilloscopeControls | DraftScopeControls | None = None
         self.source: DataSource | None = None
         self.memory_busy = False
         self.tag_drag: TagDrag | None = None
@@ -187,8 +188,8 @@ class OscilloscopeMonitoringPage(QWidget):
         if (self.device_id, self.mode) == (device_id, self.controller.mode) and self.controls:
             return
         self.cancel_tag_drag()
-        if isinstance(self.controls, PicoScopeControls):
-            self.pico_drafts[self.mode, self.device_id] = self.controls.draft()
+        if isinstance(self.controls, DraftScopeControls):
+            self.capture_drafts[self.mode, self.device_id] = self.controls.draft()
         self.single_notice = ""
         self.frozen_at = 0.0
         self.device_id, self.mode = device_id, self.controller.mode
@@ -208,12 +209,17 @@ class OscilloscopeMonitoringPage(QWidget):
         if device_id:
             config = config_from_record(self.controller.records[device_id])
             self.source = next((s for s in data_sources(config) if s.kind == "waveform"), None)
-            if config.adapter == "pico.6404e":
-                self.controls = PicoScopeControls(
-                    self.controller, device_id, self.pico_drafts.get((self.mode, device_id)), self.right
+            definition = DEVICE_DEFINITIONS.get(config.adapter)
+            factory = definition.draft_scope_controls_factory if definition else None
+            if factory is not None:
+                controls = factory(
+                    self.controller, device_id, self.capture_drafts.get((self.mode, device_id)), self.right
                 )
-                self.controls.source_changed.connect(self.select_pico_source)
-                self.select_pico_source()
+                if not isinstance(controls, DraftScopeControls):
+                    raise TypeError("Expected draft controls for this oscilloscope")
+                self.controls = controls
+                self.controls.source_changed.connect(self.select_draft_source)
+                self.select_draft_source()
             else:
                 self.controls = OscilloscopeControls(self.controller, device_id, self.start, self.right)
                 self.controls.preview_requested.connect(self.plot.preview_parameter)
@@ -323,8 +329,8 @@ class OscilloscopeMonitoringPage(QWidget):
         self.selector.setEnabled(not (busy or self.single_job or self.pausing_for_single))
         self.refresh()
 
-    def select_pico_source(self):
-        if isinstance(self.controls, PicoScopeControls):
+    def select_draft_source(self):
+        if isinstance(self.controls, DraftScopeControls):
             kind = self.controls.capture_mode.currentData()
             config = config_from_record(self.controller.records[self.device_id])
             self.source = next(s for s in data_sources(config) if s.kind == kind)
@@ -364,8 +370,8 @@ class OscilloscopeMonitoringPage(QWidget):
             self.plot.clear_preview()
 
     def channels_changed(self) -> None:
-        if isinstance(self.controls, PicoScopeControls):
-            # Pico channel switches edit the next capture, including after Single.
+        if isinstance(self.controls, DraftScopeControls):
+            # Draft channel switches edit the next capture, including after Single.
             self.refresh()
             return
         # A committed SCPI OFF must disappear immediately, including the all-off pause.
@@ -382,7 +388,7 @@ class OscilloscopeMonitoringPage(QWidget):
         try:
             self.controller.ensure_applicable(self.device_id)
             self.timing.interpretText()
-            if isinstance(self.controls, PicoScopeControls):
+            if isinstance(self.controls, DraftScopeControls):
                 request = self.source.request(
                     self.controls.channels(), self.controls.points.value(), initiate=True, confirmed=True
                 )
@@ -462,7 +468,7 @@ class OscilloscopeMonitoringPage(QWidget):
                         )
                         self.frozen_at = frame.received_at
                         self.plot.show_frame(frame, self.source, request.channels)
-                        if isinstance(self.controls, PicoScopeControls):
+                        if isinstance(self.controls, DraftScopeControls):
                             self.controls.show_sample_rate(frame)
                 self.refresh()
 
@@ -574,7 +580,7 @@ class OscilloscopeMonitoringPage(QWidget):
         snapshot = self.controller.runtime.sessions.capability_snapshot(self.device_id)
         memory_supported = bool(snapshot and snapshot.details.get("memory_waveform"))
         connected = state.get("connectionState") in {"connected", "busy"}
-        if isinstance(self.controls, PicoScopeControls):
+        if isinstance(self.controls, DraftScopeControls):
             self.controls.update_available(task, connected, bool(state.get("controlsLocked")))
         self.single_action.setEnabled(
             bool(
@@ -701,7 +707,7 @@ class OscilloscopeMonitoringPage(QWidget):
         state = self.controller.states.get(self.device_id, {})
         if frame and (
             frame.session_id != state.get("sessionId")
-            or (isinstance(controls, PicoScopeControls) and not self.frame_is_current(state))
+            or (isinstance(controls, DraftScopeControls) and not self.frame_is_current(state))
         ):
             frame = None
         counts = {len(m.values) for m in frame.batch.measurements} if frame else set()
@@ -827,8 +833,8 @@ class OscilloscopeMonitoringPage(QWidget):
         service = self.controller.runtime.monitoring
         frame = service.latest(device_id, self.source.kind, self.source.quantity)
         if frame and not self.single_job and frame.received_at > self.frozen_at:
-            pico = isinstance(self.controls, PicoScopeControls)
-            channels = frame.request.channels if pico else self.controls.channels()
+            draft = isinstance(self.controls, DraftScopeControls)
+            channels = frame.request.channels if draft else self.controls.channels()
             self.plot.show_frame(frame, self.source, channels)
             state = self.controller.states.get(device_id, {})
             self.refresh_tag_state(state)
@@ -840,7 +846,7 @@ class OscilloscopeMonitoringPage(QWidget):
                 self.plot.save_enabled = not (task.get("display_saving") or task.get("capture_saving"))
                 self.save_button.setEnabled(self.plot.save_enabled)
                 self.actual.setText(f"最新帧 {clock} · {actual_interval_text(task)}")
-            if isinstance(self.controls, PicoScopeControls):
+            if isinstance(self.controls, DraftScopeControls):
                 self.controls.show_sample_rate(frame)
             self.update_readouts()
             service.displayed(device_id, frame)

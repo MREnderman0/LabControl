@@ -12,6 +12,58 @@ from lab_control.instruments.devices.coremorrow_e70_d3s_l.profile import profile
 from .peer import Peer
 
 
+def test_agent_exposes_only_supported_e70_capabilities_and_readbacks(tmp_path):
+    with ApplicationRuntime(root=tmp_path, hardware=False) as runtime:
+        peer = Peer()
+        runtime.sessions.factory = lambda c: E70Adapter(peer, profile(), c)
+        key = runtime.add(ConnectionConfig("mock://agent-e70-capabilities", "coremorrow.e70_d3s_l", "mock"))
+        runtime.connect(key).result(5)
+        service, client = runtime.agent, INTERNAL_CLIENT
+        grant = service.policy.create_grant(
+            client,
+            [key],
+            ["view", "read_parameters"],
+            channels=[1, 2, 3],
+            operations=[],
+            limits={},
+            asset_confirmed=True,
+        )
+        capabilities = service.get_capabilities(client, grant, key)
+        assert capabilities["data_sources"] == []
+        expected = {
+            "angle",
+            "voltage",
+            "measured_angle",
+            "measured_voltage",
+            "loop_mode",
+            "input_source",
+            "device_config",
+        }
+        for ch, caps in capabilities["snapshot"]["channels"].items():
+            operations = {cap["name"]: cap for cap in caps["operations"]}
+            assert set(operations) == expected
+            if int(ch) == 3:
+                assert not any(cap["writable"] for cap in operations.values())
+                assert not operations["measured_angle"]["available"]
+            else:
+                assert operations["angle"]["writable"]
+                assert not operations["voltage"]["writable"]  # Fixture starts closed-loop.
+                assert operations["loop_mode"]["writable"]
+        readings = service.read_parameters(
+            client,
+            grant,
+            key,
+            ["measured_angle", "measured_voltage", "loop_mode", "input_source", "device_config"],
+            1,
+        ).result(5)
+        assert {r.operation for r in readings} == expected - {"angle", "voltage"}
+        assert service.read_parameters(client, grant, key, ["measured_voltage"], 3).result(5)
+        for operation in ("angle", "voltage", "measured_angle"):
+            with pytest.raises(DeviceError):
+                service.read_parameters(client, grant, key, [operation], 3)
+        assert peer.writes == []
+
+
 def test_agent_preview_uses_channel_ranges_and_deduplicates_writes(tmp_path):
     with ApplicationRuntime(root=tmp_path, hardware=False) as runtime:
         peer = Peer()

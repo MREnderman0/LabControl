@@ -308,7 +308,14 @@ class PowerChannel(ParameterGroup):
 
 
 class PowerSupplyPage(QWidget):
-    def __init__(self, controller: WorkspaceController, parent=None, *, surface: str | None = None):
+    def __init__(
+        self,
+        controller: WorkspaceController,
+        parent=None,
+        *,
+        surface: str | None = None,
+        bound_device: str = "",
+    ):
         super().__init__(parent)
         self.controller = controller
         self.device_id = ""
@@ -320,10 +327,14 @@ class PowerSupplyPage(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)  # Two channel columns must fit a 1024 px work area.
         layout.setSpacing(14)
         self.header = QHBoxLayout()
-        self.selector = DeviceSelector(controller, "power_supply", self, compact=True, surface=surface)
+        self.selector = DeviceSelector(
+            controller, "power_supply", self, compact=True, surface=surface, bound_device=bound_device
+        )
         self.header.addWidget(self.selector, 1)
+        # The device card already shows the connection; keep the text for tooling, not on screen.
         self.connection = QLabel(self)
         self.connection.setObjectName("powerSyncState")
+        self.connection.hide()
         self.header.addWidget(self.connection)
         layout.addLayout(self.header)
         self.scroll_area = QScrollArea(self)
@@ -346,6 +357,9 @@ class PowerSupplyPage(QWidget):
         self.select_device(self.selector.device_id)
 
     def select_device(self, device_id: str) -> None:
+        if device_id and self.selector.bound_device and device_id != self.selector.bound_device:
+            self.selector.select(device_id)
+            return
         if (device_id, self.controller.mode) == (self.device_id, self.mode):
             return
         if self.device_id in self.controller.group_devices:
@@ -389,7 +403,11 @@ class PowerSupplyPage(QWidget):
             for index, channel in enumerate(schema.channels):
                 if mode_controlled:
                     mode_panel = ModeControlledChannel(
-                        self.controller, device_id, channel, self.channel_group
+                        self.controller,
+                        device_id,
+                        channel,
+                        self.channel_group,
+                        selector=self.selector,
                     )
                     self.panels[channel] = mode_panel
                     channels.addWidget(mode_panel, index // 3, index % 3)

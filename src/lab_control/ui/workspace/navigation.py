@@ -262,6 +262,16 @@ class WorkspaceNavigation:
                     page = definition.role_page_factory(window.controller, device_id, category)
                     window.page_map[key] = page
                     window.stack.addWidget(page)
+                # A role page is cached by asset. Never show a stale selection under that key.
+                selector = getattr(page, "selector", None)
+                if selector is not None:
+                    selector.refresh()
+                if (selector is not None and not selector.matches_device(device_id)) or getattr(
+                    page, "device_id", device_id
+                ) != device_id:
+                    self.navigate("首页")
+                    window.controller.message.emit("设备选择已变化，请重新选择目标设备")
+                    return
                 window.stack.setCurrentWidget(page)
                 window.chrome.sync_selection()
                 return

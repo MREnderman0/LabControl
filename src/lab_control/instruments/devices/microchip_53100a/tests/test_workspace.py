@@ -56,6 +56,24 @@ def test_fixed_capture_is_management_only_and_navigation_never_writes(workspace,
     assert not page.stop_button.isEnabled()
 
 
+def test_page_and_source_use_the_same_registered_capture_defaults(workspace):
+    from lab_control.application.controls import data_sources
+    from lab_control.instruments.registry import DEVICE_DEFINITIONS
+
+    page, runtime, key, _ = workspace
+    config = runtime.sessions.sessions[key].config
+    timed = DEVICE_DEFINITIONS[config.adapter].timed_phase
+    source = next(item for item in data_sources(config) if item.kind == "timed_phase")
+    assert timed is not None and page.timed == timed
+    assert page.round_panel is None
+    assert not page.round_panels
+    assert page.rate_label.text() == f"{timed.sample_rate:,} 点/秒"
+    assert f"{timed.duration} 秒" in page.duration_label.text()
+    request = source.request((1,))
+    assert (request.points, request.sample_rate, request.duration) == (1000, 1000, 60)
+    assert request.initiate and request.confirmed
+
+
 def test_missing_signal_shows_reason_and_allows_explicit_retry(workspace, qtbot, monkeypatch):
     from lab_control.domain.instruments import DeviceError
 

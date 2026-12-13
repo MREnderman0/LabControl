@@ -1,0 +1,31 @@
+[
+  {
+    "mode": "partial_line",
+    "duration": 4.8,
+    "updates": [
+      {
+        "seconds": 4.75,
+        "bytes": 10,
+        "text": "AB\r\n"
+      }
+    ],
+    "final_bytes": 10
+  },
+  {
+    "mode": "complete_line",
+    "duration": 4.61,
+    "updates": [
+      {
+        "seconds": 1.55,
+        "bytes": 8,
+        "text": "A\r\n"
+      },
+      {
+        "seconds": 4.56,
+        "bytes": 14,
+        "text": "A\r\nB\r\n"
+      }
+    ],
+    "final_bytes": 14
+  }
+]

@@ -9,6 +9,7 @@ from lab_control.application.controls import DataSource
 from lab_control.application.monitoring import MonitorFrame
 from lab_control.domain.instruments import AcquisitionRequest, DeviceIdentity, Measurement, MeasurementBatch
 from lab_control.domain.oscilloscope import ScopeDisplay
+from lab_control.instruments.registry import DEVICE_DEFINITIONS
 from lab_control.ui.pages.monitoring.oscilloscope_plot import OscilloscopePlot
 
 SOURCE = DataSource("waveform", "时域波形", "waveform")
@@ -67,6 +68,20 @@ def test_empty_scope_starts_at_top_before_acquisition_and_after_reset(plot):
     plot.reset()
     plot.layout().activate()
     assert plot.plot.y() == 0
+
+
+def test_scope_grid_fallback_depends_on_the_installed_model(plot, monkeypatch):
+    batch = frame(n=3, channels=(1,)).batch
+    batch = replace(
+        batch,
+        identity=DeviceIdentity("Pico Technology", "6404E", "fixture"),
+        configuration={"channels": {"1": {"range": "1", "offset": 0.1}}},
+    )
+    measurement = replace(batch.measurements[0], metadata={})
+    assert plot.display_spec(measurement, batch).reference_value == -0.1
+    monkeypatch.delitem(DEVICE_DEFINITIONS, "pico.6404e")
+    assert plot.display_spec(measurement, batch) is None
+    assert plot.display_spec(batch.measurements[0], batch).units_per_div == 0.01
 
 
 def test_pico_known_voltage_and_each_stream_batch_replaces_previous(plot):

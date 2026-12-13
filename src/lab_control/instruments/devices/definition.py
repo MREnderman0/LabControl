@@ -7,8 +7,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from lab_control.domain.connections import ConnectionConfig, SdkResource
-from lab_control.domain.instruments import CapabilitySet, DeviceIdentity, InstrumentAdapter
+from lab_control.domain.instruments import (
+    CapabilitySet,
+    DeviceIdentity,
+    InstrumentAdapter,
+    Measurement,
+    MeasurementBatch,
+)
 from lab_control.domain.metrics import MetricProfile
+from lab_control.domain.oscilloscope import ScopeDisplay
 from lab_control.domain.processing import ProcessingProfile
 from lab_control.instruments.base import Profile, ScpiAdapter
 
@@ -32,6 +39,15 @@ class DeviceModel:
     source: str
     revision: str
     acquisition: str = ""
+
+
+@dataclass(frozen=True)
+class TimedPhaseDefaults:
+    """One set of verified finite-capture defaults for the GUI and source descriptions."""
+
+    points: int
+    sample_rate: int
+    duration: int
 
 
 @dataclass(frozen=True)
@@ -113,6 +129,13 @@ class DeviceDefinition:
     # Additional views of one physical asset (never separate inventory or sessions).
     role_categories: tuple[str, ...] = ()
     role_page_factory: Callable[..., Any] | None = None
+    # Model factories import their widgets only when the corresponding category is opened.
+    phase_round_panel_factory: Callable[..., Any] | None = None
+    draft_scope_controls_factory: Callable[..., Any] | None = None
+    timed_phase: TimedPhaseDefaults | None = None
+    # Optional display metadata for SDK batches without a standard scope_display entry.
+    scope_display: Callable[[Measurement, MeasurementBatch], ScopeDisplay | None] | None = None
+    acquisition_initiate_note: str = ""
     canonical_serial: Callable[[str], str] | None = None
     readonly_probe: Callable[[ConnectionConfig], DeviceIdentity] | None = None
 

@@ -37,6 +37,29 @@ def e00(qapp, qtbot, tmp_path):
         window.bridge.worker.shutdown()
 
 
+def test_management_selector_routes_between_distinct_controller_pages(e00, qtbot):
+    from lab_control.instruments.devices.coremorrow_e70_d3s_l import DEFINITION, E70Adapter
+    from lab_control.instruments.devices.coremorrow_e70_d3s_l.tests.peer import Peer
+    from lab_control.ui.pages.device_control.power_supply import PowerSupplyPage
+
+    window, page, runtime, key, _ = e00
+    peer = Peer()
+    runtime.sessions.factory = lambda config: E70Adapter(peer, DEFINITION.profile, config)
+    other = runtime.add(ConnectionConfig("mock://other-e70", DEFINITION.adapter_id, "mock"))
+    runtime.connect(other).result(5)
+    window.controller.poll()
+    qtbot.waitUntil(lambda: page.selector.combo.findData(other) >= 0)
+    page.selector.select(other)
+    target = window.stack.currentWidget()
+    assert type(target) is PowerSupplyPage
+    assert target.selector.bound_device == target.device_id == other
+    assert page.device_id == page.selector.device_id == key
+    target.selector.select(key)
+    assert window.stack.currentWidget() is page
+    assert page.device_id == page.selector.combo.currentData() == key
+    assert not peer.writes
+
+
 def _edit(panel, value: str) -> None:
     field = panel.editor.editors["value"]
     field.restore({"value": value, "factor": 1})

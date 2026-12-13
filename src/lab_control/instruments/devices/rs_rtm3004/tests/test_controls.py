@@ -129,13 +129,6 @@ def test_run_mode_requires_a_running_state_not_only_sweep_readback():
     assert wire.history.count("RUN") == 1
 
 
-def test_deprecated_profile_imports_still_resolve():
-    from lab_control.instruments.oscilloscopes import BOOL, RTM_SOURCE, rs_scope
-
-    assert BOOL.kind == "boolean" and RTM_SOURCE.startswith("https://")
-    assert rs_scope().adapter_id == "rs.rtm3004"
-
-
 @pytest.mark.parametrize(
     "returned,again,error,accepted",
     [

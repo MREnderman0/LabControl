@@ -270,7 +270,10 @@ def test_switch_live_panel_preserves_other_input(qtbot, tmp_path, monkeypatch):
         assert spectrum.channels.isEnabled()
         spectrum.channels.setCurrentIndex(0)
         qtbot.waitUntil(lambda: latest("spectrum", 1), timeout=6000)
-        qtbot.waitUntil(lambda: latest("waveform", 1) and rt.monitoring.latest(key, "waveform").sequence > seq, timeout=6000)
+        qtbot.waitUntil(
+            lambda: latest("waveform", 1) and rt.monitoring.latest(key, "waveform").sequence > seq,
+            timeout=6000,
+        )
         assert latest("waveform", 1)
     finally:
         window.timer.stop()

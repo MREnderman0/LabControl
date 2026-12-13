@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import runpy
+from importlib.util import resolve_name
 from pathlib import Path
 
 import pytest
@@ -47,33 +48,78 @@ def test_declared_capabilities_units_ranges_and_wire_templates(definition, load_
     assert not transport.history
 
 
+DEVICE_PREFIX = "lab_control.instruments.devices."
+SHARED_DEVICE_MODULES = {DEVICE_PREFIX + "definition", DEVICE_PREFIX + "catalog"}
+LEGACY_MODULES = {
+    "lab_control.instruments." + name
+    for name in (
+        "signal_sources",
+        "power_supplies",
+        "oscilloscopes",
+        "analyzers",
+        "acquisition",
+        "pico",
+        "optical",
+        "phase_noise",
+    )
+}
+
+
+def _imports(path):
+    package = ".".join(path.parent.relative_to(ROOT / "src").parts)
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield node.lineno, alias.name
+        elif isinstance(node, ast.ImportFrom):
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            if module in {"lab_control", "lab_control.instruments", DEVICE_PREFIX.rstrip(".")}:
+                # Also catch 'from .. import other_model' and imports using aliases.
+                for alias in node.names:
+                    yield node.lineno, f"{module}.{alias.name}"
+            else:
+                yield node.lineno, module
+
+
 @pytest.mark.parametrize("definition", registry.DEVICE_DEFINITIONS.values(), ids=registry.DEVICE_DEFINITIONS)
 def test_model_package_has_no_legacy_or_cross_model_imports(definition):
-    own = "lab_control.instruments.devices." + definition.root.name
-    shared = {"lab_control.instruments.devices.definition"}
+    own = DEVICE_PREFIX + definition.root.name
     for path in definition.root.rglob("*.py"):
-        if "tests" in path.parts:
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            modules = (
-                [node.module]
-                if isinstance(node, ast.ImportFrom)
-                else ([alias.name for alias in node.names] if isinstance(node, ast.Import) else [])
-            )
-            for module in filter(None, modules):
-                assert module not in {
-                    "lab_control.instruments.signal_sources",
-                    "lab_control.instruments.power_supplies",
-                    "lab_control.instruments.oscilloscopes",
-                    "lab_control.instruments.analyzers",
-                    "lab_control.instruments.acquisition",
-                    "lab_control.instruments.pico",
-                    "lab_control.instruments.optical",
-                }, path
-                if "hardware" not in path.parts:
-                    assert module != "lab_control.application.config", path
-                if module.startswith("lab_control.instruments.devices."):
-                    assert module in shared or module == own or module.startswith(own + "."), (path, module)
+        subdirs = path.relative_to(definition.root).parts[:-1]
+        for line, module in _imports(path):
+            assert module not in LEGACY_MODULES, (path, line, module)
+            if "hardware" not in subdirs and "tests" not in subdirs:
+                assert module != "lab_control.application.config", (path, line, module)
+            if module.startswith(DEVICE_PREFIX):
+                assert (
+                    module == DEVICE_PREFIX + "definition" or module == own or module.startswith(own + ".")
+                ), (path, line, module)
+
+
+def test_shared_application_and_ui_never_import_concrete_device_packages():
+    for layer in ("application", "ui", "cli", "deployment", "instruments/common"):
+        for path in (ROOT / "src" / "lab_control" / layer).rglob("*.py"):
+            for line, module in _imports(path):
+                assert module not in LEGACY_MODULES, (path, line, module)
+                if module.startswith(DEVICE_PREFIX):
+                    assert module in SHARED_DEVICE_MODULES, (path, line, module)
+
+
+@pytest.mark.parametrize(
+    ("layer", "forbidden"),
+    [
+        ("application", ("ui",)),
+        ("storage", ("application", "ui")),
+        ("domain", ("application", "storage", "ui", "rendering")),
+        ("rendering", ("application", "ui")),
+    ],
+)
+def test_shared_layers_do_not_depend_on_pages_or_higher_layers(layer, forbidden):
+    for path in (ROOT / "src" / "lab_control" / layer).rglob("*.py"):
+        for line, module in _imports(path):
+            for name in forbidden:
+                boundary = "lab_control." + name
+                assert module != boundary and not module.startswith(boundary + "."), (path, line, module)
 
 
 def test_registry_rejects_duplicate_model_ids():

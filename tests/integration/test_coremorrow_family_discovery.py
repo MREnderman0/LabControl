@@ -6,10 +6,9 @@ from lab_control.domain.connections import ConnectionConfig
 from lab_control.domain.instruments import DeviceError
 from lab_control.instruments.common.coremorrow_discovery import identify_serial_family
 from lab_control.instruments.devices.coremorrow_e70_d3s_l.profile import ADAPTER_ID
+from lab_control.instruments.devices.coremorrow_e70_d3s_l.tests.peer import Peer
 from lab_control.instruments.devices.coremorrow_xmt.adapter import CoreMorrowXmtAdapter
 from lab_control.instruments.devices.coremorrow_xmt.profile import profile as xmt_profile
-
-from .peer import Peer
 
 
 def test_family_candidate_resolves_exact_model_without_writes(tmp_path, monkeypatch):

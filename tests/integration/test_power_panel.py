@@ -79,18 +79,19 @@ def test_mode_controlled_cards_align_and_switch_back_to_supply(power, qtbot, siz
         assert max(b.width() for b in boxes) - min(b.width() for b in boxes) <= 1
         assert all(a.right() < b.left() for a, b in zip(boxes, boxes[1:]))
         assert page.scroll_area.horizontalScrollBar().maximum() == 0
-        for part in ("readout", "foot"):
+        for part in ("readout", "bar", "foot"):
             widgets = [getattr(p, part) for p in panels]
             assert len({w.mapTo(page, w.rect().topLeft()).y() for w in widgets}) == 1
         assert panels[0].field.y() == panels[1].field.y()
         assert panels[0].send.y() == panels[1].send.y()
 
-    aligned()
+    # A field rebuilt when live ranges arrive is placed on the next layout pass.
+    qtbot.waitUntil(aligned, timeout=3000)
     assert panels[2].field is None and panels[2].send.isHidden()
     panels[0].field.input.setText("99999")
     panels[0].validate_draft()
     qtbot.wait(50)
-    aligned()
+    qtbot.waitUntil(aligned, timeout=3000)
     assert not panels[0].send.isEnabled()
     page.selector.select(supply)
     qtbot.wait(50)

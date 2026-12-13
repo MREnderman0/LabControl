@@ -7,6 +7,7 @@ from lab_control.domain.voltage_waveform_metrics import VOLTAGE_WAVEFORM_STATIST
 from lab_control.instruments.devices.definition import DeviceDefinition, DeviceDocumentation, DeviceModel
 
 from .adapter import SOURCE, PicoAdapter, enumerate_pico
+from .display import scope_display
 
 
 def create_adapter(config):
@@ -20,6 +21,12 @@ def create_adapter(config):
     if not config.sdk_path:
         config = replace(config, sdk_path=find_sdk(config.transport))
     return PicoAdapter(config)
+
+
+def _draft_controls(controller, device_id, draft, parent):
+    from .workspace import PicoScopeControls
+
+    return PicoScopeControls(controller, device_id, draft, parent)
 
 
 def recording_channels(values):
@@ -58,6 +65,9 @@ DEFINITION = DeviceDefinition(
     acquisition_kinds=("waveform", "streaming"),
     acquisition_initiate_default=True,
     acquisition_initiate_editable=False,
+    draft_scope_controls_factory=_draft_controls,
+    scope_display=scope_display,
+    acquisition_initiate_note="Pico 必须启动采集。",
     recording_channels_from_status=recording_channels,
     multi_channel_sources=("waveform",),
     metric_profiles=(VOLTAGE_WAVEFORM_STATISTICS_PROFILE,),

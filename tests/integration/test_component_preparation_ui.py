@@ -147,7 +147,20 @@ def test_inventory_only_recommends_models_without_implicit_download(qtbot, tmp_p
         assert set(panel.selected()) == COMMON
         for key in ("ni-daqmx", "pico-sdk", "thorlabs-opm"):
             assert ("推荐" in panel.rows[key].text(2)) == stock
-        panel.device_choice.setCurrentIndex(panel.device_choice.findText("PicoScope 6404E / PicoSDK"))
+        from lab_control.instruments.registry import DEVICE_DEFINITIONS
+
+        titles = [panel.device_choice.itemText(i) for i in range(panel.device_choice.count())]
+        for adapter in ("pico.6404e", "thorlabs.pm100d"):
+            title = DEVICE_DEFINITIONS[adapter].documentation.title
+            assert titles.count(title) == 1
+            assert panel.device_choice.itemData(titles.index(title)) == list(
+                DEVICE_DEFINITIONS[adapter].deployment_components
+            )
+        assert "PicoScope 6404E / PicoSDK" not in titles
+        assert "Thorlabs PM100D / TLPMX" not in titles
+        panel.device_choice.setCurrentIndex(
+            titles.index(DEVICE_DEFINITIONS["pico.6404e"].documentation.title)
+        )
         assert set(panel.selected()) == COMMON | {"pico-sdk"}
         assert not panel.busy()
     finally:

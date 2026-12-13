@@ -30,7 +30,8 @@ def test_complete_management_workflow(qtbot, tmp_path):
         window.navigate("设备管理", "phase_noise_analyzer", key)
         page = window.stack.currentWidget()
         assert isinstance(page, PhaseNoisePage)
-        native = page.fspn
+        native = page.round_panel
+        assert native is not None and native.key == key
         qtbot.waitUntil(lambda: native.single.isEnabled() and bool(native.baseline))
         assert native.pn.isVisible() and native.adev.isVisible() and not page.legacy_body.isVisible()
         native.preview.click()
