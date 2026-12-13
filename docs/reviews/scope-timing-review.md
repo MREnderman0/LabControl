@@ -21,9 +21,9 @@
 
 `scripts/review_scope_timing.py` 在 1280×760、1440×900 逻辑尺寸和 100%／125%／150% DPI 渲染正式页面、菜单及自定义弹窗。已检查单行节奏、输入对齐、范围文字、取消行为和无帧率浮窗；紧凑窗口的通道区保留滚动，Auto 与底部状态可见。
 
-![紧凑布局](../../design/reviews/scope-timing/scope-1280x760.png)
 
-![自定义采集点数](../../design/reviews/scope-timing/custom-points.png)
+
+
 
 ## 回归覆盖
 

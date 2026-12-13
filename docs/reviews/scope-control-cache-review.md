@@ -32,7 +32,7 @@ Auto 使用 DHO924 `:AUToset`（先检查原生启用状态）及 9404M 不带 F
 
 可复现入口：[线程路径基准](../../scripts/benchmark_scope_control_cache.py)和[界面、DPI、显示计时](../../scripts/review_scope_fine_controls.py)。合成数据的[线程逐次计时](../../design/reviews/scope-control-cache/worker-timing.json)与[界面逐次计时](../../design/reviews/scope-control-cache/ui-timing.json)随本批留档；完整检查输出位于忽略目录 `.tools/control-cache/`。
 
-截图节选：[微调，1280×760 / 100%](../../design/reviews/scope-control-cache/scope-fine-1280x760-1.png)、[水平与垂直预览，1440×900 / 150%](../../design/reviews/scope-control-cache/scope-preview-1440x900-1.5.png)、[记录锁定](../../design/reviews/scope-control-cache/scope-locked-1280x760-1.png)。全部为合成数据，无真实资产身份。
+截图节选：微调，1280×760 / 100%、水平与垂直预览，1440×900 / 150%、记录锁定。全部为合成数据，无真实资产身份。
 
 ## 验证状态
 

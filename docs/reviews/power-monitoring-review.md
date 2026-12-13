@@ -34,6 +34,6 @@
 
 10 分钟曲线使用明确的 Mock 合成历史布局样本，非真实仪器数据，也不作为长时性能结论。紧凑窗口通过右侧滚动访问 CH4；草稿差异只在需要时展开，未改变图形区域。
 
-![默认尺寸电源工作区](../../design/reviews/power-workspace/power-1440x900-1.png)
+
 
 现行行为见[使用指南](../guides/control-and-monitoring.md)及[公共监测规则](../architecture/live-acquisition.md)。

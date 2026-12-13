@@ -9,6 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from review_paths import review_directory
+
 
 def render(output: Path, scale: str) -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -201,7 +203,7 @@ def render(output: Path, scale: str) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path(".tools/recording-grid/screens"))
+    parser.add_argument("--output", type=Path, default=review_directory("recording-grid/screens"))
     parser.add_argument("--scale", choices=("1", "1.5"), default="1")
     args = parser.parse_args()
     render(args.output, args.scale)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime
 from enum import Enum
 from typing import Any
 
@@ -73,33 +72,6 @@ class DeviceSummary:
     slot_name: str | None = None
     last_updated: str = "刚刚"
 
-    @property
-    def supports_current_mode(self) -> bool:
-        return True
-
-
-@dataclass(frozen=True)
-class CategoryStats:
-    category: DeviceCategory
-    discovered: int
-    connected: int
-    disconnected: int
-    errors: int
-    bound: int
-    visible: bool = True
-
-
-@dataclass(frozen=True)
-class DemoSnapshot:
-    mode: LabMode
-    devices: tuple[DeviceSummary, ...]
-    last_scan_at: str
-    status_message: str
-
 
 def update_device(device: DeviceSummary, **changes: Any) -> DeviceSummary:
     return replace(device, **changes)
-
-
-def now_label() -> str:
-    return datetime.now().strftime("%H:%M:%S")

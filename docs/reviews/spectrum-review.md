@@ -34,11 +34,11 @@ Auto 是独立仪器操作，有未应用修改时确认一次，成功读回后
 | 1024×600 | 展开侧栏、图表空间、滚动到底后访问标记 | 曲线仍可见，按钮不随参数滚出 |
 | 草稿与重叠标记 | 焦点、待应用、真实当前值、标签错位 | 使用独立状态截图检查 |
 
-- [1440×900](../../design/reviews/spectrum/spectrum-1440x900.png)
-- [1280×760](../../design/reviews/spectrum/spectrum-1280x760.png)
-- [1024×600](../../design/reviews/spectrum/spectrum-1024x600.png)
-- [草稿与标记](../../design/reviews/spectrum/spectrum-draft-markers.png)
-- [标记编辑窗口](../../design/reviews/spectrum/marker-editor.png)
+- 1440×900
+- 1280×760
+- 1024×600
+- 草稿与标记
+- 标记编辑窗口
 - [布局指标](../../design/reviews/spectrum/layout-metrics.json)
 - [同步性能记录](../../design/reviews/spectrum/sync-metrics.json)
 

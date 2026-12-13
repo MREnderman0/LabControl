@@ -39,9 +39,9 @@
 
 | 最终缩放 | 波形菜单 | 其他场景 |
 | --- | --- | --- |
-| 100% | [波形](../../design/reviews/workspace-combos/windows-100/waveform-1100.png) | [设备](../../design/reviews/workspace-combos/windows-100/device-1100.png)、[幅度单位](../../design/reviews/workspace-combos/windows-100/amplitude-1100.png)、[时间单位](../../design/reviews/workspace-combos/windows-100/time-1100.png) |
-| 125% | [波形](../../design/reviews/workspace-combos/windows-125/waveform-1100.png) | [幅度单位](../../design/reviews/workspace-combos/windows-125/amplitude-1100.png) |
-| 150% | [波形](../../design/reviews/workspace-combos/windows-150/waveform-1100.png) | [幅度单位](../../design/reviews/workspace-combos/windows-150/amplitude-1100.png) |
+| 100% | 波形 | 设备、幅度单位、时间单位 |
+| 125% | 波形 | 幅度单位 |
+| 150% | 波形 | 幅度单位 |
 
 本机 Windows 原生像素比为 1.5，`QT_SCALE_FACTOR` 会与其相乘，因此验证分别使用 `0.6666666666666666`、`0.8333333333333334`、`1`，并检查截图元数据中的最终比值，不以环境变量名称代替实测值。
 
@@ -72,12 +72,12 @@ $env:QT_SCALE_FACTOR='0.6666666666666666'
 
 | 对照 | 截图 |
 | --- | --- |
-| 修改前，100%，空白提示 | [原 20 px 半粗体示例](../../design/reviews/parameter-typography/before-100/rs.sma100b-disconnected-sweep.png) |
-| 修改后，100%，空白提示 | [请输入参数名](../../design/reviews/parameter-typography/after-100/rs.sma100b-disconnected.png) |
-| 修改后，125%，空白提示 | [125% 字号层级](../../design/reviews/parameter-typography/after-125/rs.sma100b-disconnected.png) |
-| 修改后，150%，空白提示 | [150% 字号层级](../../design/reviews/parameter-typography/after-150/rs.sma100b-disconnected.png) |
-| AFG31252，基础与扫频读回 | [16 px 常规数值](../../design/reviews/parameter-typography/after-100/tek.afg31252-readback.png) |
-| SDG2082X，正在编辑 | [现有参数页](../../design/reviews/parameter-typography/after-100/siglent.sdg2082x-editing.png) |
+| 修改前，100%，空白提示 | 原 20 px 半粗体示例 |
+| 修改后，100%，空白提示 | 请输入参数名 |
+| 修改后，125%，空白提示 | 125% 字号层级 |
+| 修改后，150%，空白提示 | 150% 字号层级 |
+| AFG31252，基础与扫频读回 | 16 px 常规数值 |
+| SDG2082X，正在编辑 | 现有参数页 |
 
 其余截图和 `metrics.json` 位于同级批次目录；[verification.json](../../design/reviews/parameter-typography/verification.json) 保存检查汇总、来源文件与截图哈希。源码中不保存现场设备身份或通信记录。原始软件测试日志在本地 `.tools/parameter-typography/`。以上是自动化事件与代理截图目视检查，没有进行实体鼠标/触摸板人工验收或真实设备测试。
 

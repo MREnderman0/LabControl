@@ -24,13 +24,13 @@
 
 | 逻辑工作区 | 四通道 GPD | 三通道 IT6322 | 结果 |
 | --- | --- | --- | --- |
-| 1440×900 | [预览](../../design/reviews/power-supply/gwinstek.gpd4303s-1440x900.png) | [预览](../../design/reviews/power-supply/itech.it6322-1440x900.png) | 全部通道及应用按钮首屏可见 |
-| 1280×760 | [预览](../../design/reviews/power-supply/gwinstek.gpd4303s-1280x760.png) | [预览](../../design/reviews/power-supply/itech.it6322-1280x760.png) | 全部通道及应用按钮首屏可见 |
-| 1024×600 | [预览](../../design/reviews/power-supply/gwinstek.gpd4303s-1024x600.png) | [预览](../../design/reviews/power-supply/itech.it6322-1024x600.png) | 两列保持、无横向滚动，底部按钮通过纵向滚动可达 |
+| 1440×900 | 截图已清理 | 截图已清理 | 全部通道及应用按钮首屏可见 |
+| 1280×760 | 截图已清理 | 截图已清理 | 全部通道及应用按钮首屏可见 |
+| 1024×600 | 截图已清理 | 截图已清理 | 两列保持、无横向滚动，底部按钮通过纵向滚动可达 |
 
 [几何检查记录](../../design/reviews/power-supply/geometry.json)保存实际窗口和卡片尺寸。视觉检查已修正卡片无意义拉高、单位框占宽及范围换行挤压实测文字的问题；来源固定独立一行，通道标题、字段和按钮对齐。截图为当前开发工作区的共同主题，不包含真实地址、序列号或通信记录。
 
-[草稿、错误与焦点状态](../../design/reviews/power-supply/gpd-draft-error-focus.png)验证琥珀应用按钮、仪器当前设定及错误提示；错误文字为视觉夹具。低分辨率下的 [GPD 底部操作](../../design/reviews/power-supply/gwinstek.gpd4303s-1024x600-bottom.png)与 [IT6322 底部操作](../../design/reviews/power-supply/itech.it6322-1024x600-bottom.png)已检查滚动可达性。
+草稿、错误与焦点状态验证琥珀应用按钮、仪器当前设定及错误提示；错误文字为视觉夹具。低分辨率下的 GPD 底部操作与 IT6322 底部操作已检查滚动可达性。
 
 ## 软件验证与边界
 

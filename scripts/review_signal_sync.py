@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from review_paths import review_directory
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -28,7 +30,7 @@ from lab_control.ui.real_window import RealWindow  # noqa: E402
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("destination", type=Path, nargs="?", default=Path(".tools/signal-sync-review"))
+    parser.add_argument("destination", type=Path, nargs="?", default=review_directory("signal-sync-review"))
     args = parser.parse_args()
     destination = args.destination
     destination.mkdir(parents=True, exist_ok=True)

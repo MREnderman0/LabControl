@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from review_paths import review_directory
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -35,7 +37,7 @@ from lab_control.ui.real_window import RealWindow  # noqa: E402
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("destination", type=Path, nargs="?", default=Path(".tools/popup-review"))
+    parser.add_argument("destination", type=Path, nargs="?", default=review_directory("popup-review"))
     parser.add_argument("--screen", type=int, nargs=2, default=(1600, 1000))
     parser.add_argument("--window", type=int, nargs=2)
     parser.add_argument("--dpr", type=float, default=1)

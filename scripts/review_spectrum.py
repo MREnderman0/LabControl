@@ -9,6 +9,7 @@ from PySide6.QtCore import QPoint, QRect
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+from review_paths import review_directory
 
 from lab_control.app import load_stylesheet, load_ui_font
 from lab_control.application.config import ConnectionConfig
@@ -19,7 +20,7 @@ from lab_control.ui.real_window import RealWindow
 
 
 def main():
-    output = Path("design/reviews/spectrum")
+    output = review_directory("spectrum")
     output.mkdir(parents=True, exist_ok=True)
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")

@@ -34,7 +34,7 @@
 
 可复现入口：`scripts/review_recording_grid.py --scale 1` 与 `--scale 1.5`，默认输出忽略目录 `.tools/recording-grid/screens`。使用同一正式窗口、主题、Mock 会话和记录流水线，覆盖 1280×760、1440×900 逻辑像素，100%/150% DPI，未记录/记录/收尾及监测总览共 36 张截图。红框收尾通过阻塞实际二进制写入产生，不手工伪造任务状态。
 
-选取的合成截图见 [示波器记录](../../design/reviews/recording-grid/oscilloscope-recording-1280x760-1.png)、[示波器收尾（150%）](../../design/reviews/recording-grid/oscilloscope-draining-1440x900-1.5.png)、[频谱记录](../../design/reviews/recording-grid/spectrum_analyzer-recording-1440x900-1.png)、[频谱收尾（150%）](../../design/reviews/recording-grid/spectrum_analyzer-draining-1280x760-1.5.png)、[总览记录](../../design/reviews/recording-grid/overview-recording-1440x900-1.png)、[总览收尾（150%）](../../design/reviews/recording-grid/overview-draining-1280x760-1.5.png)。截图不包含真实地址、序列号或实机波形。
+选取的合成截图见 示波器记录、示波器收尾（150%）、频谱记录、频谱收尾（150%）、总览记录、总览收尾（150%）。截图不包含真实地址、序列号或实机波形。
 
 ## 边界
 

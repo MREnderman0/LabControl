@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from review_paths import review_directory
+
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtGui import QFont
@@ -22,7 +24,7 @@ def main():
     app.setStyle("Fusion")
     app.setFont(QFont(load_ui_font(), 10))
     app.setStyleSheet(load_stylesheet())
-    folder = Path("design/reviews/phase-capture")
+    folder = review_directory("phase-capture")
     folder.mkdir(parents=True, exist_ok=True)
 
     def pump(seconds):

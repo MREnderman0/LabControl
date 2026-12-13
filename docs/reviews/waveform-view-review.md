@@ -19,8 +19,8 @@
 
 正式主题下渲染 1280×760、1440×900 及 100%/125%/150% DPI 页面与总览；生成入口为 [review_waveform_view.py](../../scripts/review_waveform_view.py)，只创建隔离 Mock 会话。真实历史文件通过可选参数离线读取，输出留在运行或忽略目录，不能写入提交的设计证据。
 
-- [页面示例](../../design/reviews/waveform-view/page-1280x760-1.png)
-- [总览示例](../../design/reviews/waveform-view/overview-1280x760-1.png)
+- 页面示例
+- 总览示例
 - [100% 几何与绘图记录](../../design/reviews/waveform-view/render-1.json)
 - [125% 记录](../../design/reviews/waveform-view/render-1.25.json)
 - [150% 记录](../../design/reviews/waveform-view/render-1.5.json)

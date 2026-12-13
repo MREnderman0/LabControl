@@ -27,4 +27,4 @@
 
 ## 历史记录
 
-2026-09-23，用户在历史提交 `0ae6721` 的 `MainWindow + OverviewPage + DeviceCard + dark.qss` 渲染图上确认“是图上这个”，作为深色琥珀分类卡片版基线（截图保留在 `design/approved/card-overview.png`）。该版本的分类卡片结构、设备池和导航逻辑保留至今，配色与组件已由本页替代。历史 `ui/main_window.py`、`overview_page.py`、`device_card.py` 与 `dark.qss` 仅供比对，不重新启用。
+2026-09-23，用户在历史提交 `0ae6721` 的 `MainWindow + OverviewPage + DeviceCard + dark.qss` 渲染图上确认“是图上这个”，作为深色琥珀分类卡片版基线。该版本的分类卡片结构、设备池和导航逻辑保留至今，配色与组件已由本页替代。2026-12-06 起，琥珀版外壳代码（`ui/main_window.py`、`overview_page.py`、`placeholder_page.py`、`device_card.py`、`device_drawer.py`、`dark.qss`）、其基线截图 `design/approved/card-overview.png` 与旧评审截图已删除，需要比对时从提交 `334ba6a` 及以前的 Git 历史取回。

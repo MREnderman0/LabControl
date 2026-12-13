@@ -20,15 +20,15 @@
 
 使用同一 RealWindow、正式主题与隔离 Mock，在临时 simulation 目录完成监测和一次完整保存，不打开真实设备。逐张检查参数对齐、按钮、滚动区域、频谱图及状态文本；新增信息置于原有悬浮说明，不增加常驻高亮区。
 
-- [1280×760](../../design/reviews/acquisition-performance/monitor-1280x760.png)
-- [1440×900](../../design/reviews/acquisition-performance/monitor-1440x900.png)
+- 1280×760
+- 1440×900
 - [渲染元数据](../../design/reviews/acquisition-performance/render.json)
 
 ## Auto 后等待稳定
 
 按用户追加偏好，配置变化不再按三帧判为故障。从首个变化帧起等待最多 30 秒，后续无效帧不延长期限；有效帧恢复正常监测。期限到达后保持连接，只用中性文字提示暂停读取。在途查询正常收尾，迟到帧不显示、不保存；真实通信与解析错误仍停止。单次采集不自动重试。
 
-33 项监测、保存及 Qt 定向回归通过，覆盖连续五次变化后恢复、到期无错误暂停、迟到帧零保存、真实通信异常，以及草稿和焦点保护。隔离 Mock 渲染的[等待中](../../design/reviews/acquisition-performance/auto-wait-1280x760.png)和[到期提示](../../design/reviews/acquisition-performance/auto-wait-expired-1280x760.png)均已检查，没有红色故障状态。此次等待策略修正未再次操作真实仪器，前述实机数据与恢复批次保持原证据边界。
+33 项监测、保存及 Qt 定向回归通过，覆盖连续五次变化后恢复、到期无错误暂停、迟到帧零保存、真实通信异常，以及草稿和焦点保护。隔离 Mock 渲染的等待中和到期提示均已检查，没有红色故障状态。此次等待策略修正未再次操作真实仪器，前述实机数据与恢复批次保持原证据边界。
 
 软件测试不证明物理精度或实机吞吐量。实机性能入口及停止/恢复规则见[型号硬件说明](../../src/lab_control/instruments/devices/rigol_dsa815/hardware/README.md)，公共维护要求见[采集规则](../architecture/live-acquisition.md)。
 
@@ -46,7 +46,7 @@ DSA815 经只读验证的固件/VXI-11 组合保留 full/live 的原字段集合
 
 增加跨信号源、电源和频谱仪的低频/刷新回归、监测帧间零独立查询、六设备启动错峰与十分钟暂停后无补发，以及 30 秒完整上下文边界。既有二十设备并发回归仍核对慢设备、错误设备、监测测量读取与用户写入互不混淆。
 
-最终全项目 **1245 通过、1 跳过**（166.76 秒）；Ruff、Mypy（141 个源文件）、生成一致性及 118 份 Markdown 检查通过。使用项目 Python、uv 缓存离线构建 sdist/wheel，通过 wheel 独立导入和六个型号逐一移除检查。隔离 Qt 真实页面渲染和一次完整保存通过：[1280×760](../../design/reviews/acquisition-performance/query-priority/monitor-1280x760.png)、[1440×900](../../design/reviews/acquisition-performance/query-priority/monitor-1440x900.png)、[元数据](../../design/reviews/acquisition-performance/query-priority/render.json)。截图耗时来自 Mock，不作为硬件速度证据。
+最终全项目 **1245 通过、1 跳过**（166.76 秒）；Ruff、Mypy（141 个源文件）、生成一致性及 118 份 Markdown 检查通过。使用项目 Python、uv 缓存离线构建 sdist/wheel，通过 wheel 独立导入和六个型号逐一移除检查。隔离 Qt 真实页面渲染和一次完整保存通过：1280×760、1440×900、[元数据](../../design/reviews/acquisition-performance/query-priority/render.json)。截图耗时来自 Mock，不作为硬件速度证据。
 
 生产查询策略按原格式只读比较四组各 20 帧，随后 60 秒监测和三次重连通过；追加最新 30 秒上下文及同步启用条件下的 65 秒监测，独立参数读取为零，原参数及额外状态逐项核验一致。未修改网络、扫描或仪器参数，未自动保存完整曲线。软件测试覆盖其他格式、零跨度、配置变化、超时和错误；此次只读实机复核不代表重新完成这些控制分组或物理精度验收。真实身份、资源、分布统计、通信与失败历史只保存在运行目录。
 
@@ -58,7 +58,7 @@ DSA815 经只读验证的固件/VXI-11 组合保留 full/live 的原字段集合
 
 用户提供 REAL32 示例后进行了独立 ASCII/REAL32 实机比较，并确认连接 DSA815 默认二进制。公共连接层新增可选型号初始化入口，在身份及占用核验后执行；DSA815 读取原格式/字节序，必要时设置 REAL32 并核对结果，已有二进制零设置写入。失败无重发/回退，扫描不初始化；只读预检、备份和恢复显式跳过。后续型号优先采用经过厂商依据和正确性验证的二进制，不照搬命令或字节序。
 
-全项目 **1279 通过、1 跳过**（172.66 秒），随后软件标记保持可用的 UI 补检 **11 通过**；Ruff、Mypy（141 个源文件）、生成一致性、118 份 Markdown 链接/导航检查、离线 sdist/wheel 及六个型号独立导入/移除通过。隔离 Qt 检查监测与记录在 1280×760、1440×900 的排版、按钮状态和保存流程：[监测](../../design/reviews/acquisition-performance/stream-binary/monitor-1280x760.png)、[记录](../../design/reviews/acquisition-performance/stream-binary/recording-1440x900.png)、[渲染元数据](../../design/reviews/acquisition-performance/stream-binary/render.json)。图中时间来自 Mock，不作为实机速度证据。
+全项目 **1279 通过、1 跳过**（172.66 秒），随后软件标记保持可用的 UI 补检 **11 通过**；Ruff、Mypy（141 个源文件）、生成一致性、118 份 Markdown 链接/导航检查、离线 sdist/wheel 及六个型号独立导入/移除通过。隔离 Qt 检查监测与记录在 1280×760、1440×900 的排版、按钮状态和保存流程：监测、记录、[渲染元数据](../../design/reviews/acquisition-performance/stream-binary/render.json)。图中时间来自 Mock，不作为实机速度证据。
 
 实机格式对比四组各 20 帧通过；默认二进制连接、65 秒记录、35 秒纯监测、三次重连及参数恢复通过。稳定帧单查询、无独立参数轮询，记录提交与收到的有效帧数一致；此处记录器只写元数据，完整文件保存使用 Mock。物理精度及新扫描率未验收。早期测试脚本误使用会导出文件且返回路径的连续采集入口，生成 21 组完整曲线后在返回值检查处失败；仅清理了经身份/时间/通信哈希核对的本批次文件，保留失败与清理清单，后续测试在采集之前安装元数据导出器。未修改扫描或网络，格式在测试结束恢复，软件下次正式连接按默认二进制重新设置。全部实机证据及真实标识仅在运行目录。
 
@@ -68,7 +68,7 @@ DSA815 经只读验证的固件/VXI-11 组合保留 full/live 的原字段集合
 
 连续记录从同步逐帧 JSON/CSV/NPZ 改为有界二进制写入，CSV 子进程定期增量转换；手动单帧和历史导出保持原格式。缓冲满显式暂停记录，二进制排空后释放参数锁，CSV 收尾不占用仪器。覆盖停止后重新监测、CSV 尚未完成时的停止等待者、磁盘/文件收尾错误、检查点前中断、半帧尾部与恢复后零重复行。全局最多两个 CSV 进程；每次记录只有一个转换在途。
 
-真实 Qt 页面检查：[最快 1280×760](../../design/reviews/acquisition-performance/pipeline/fastest-1280x760.png)、[最快 1440×900](../../design/reviews/acquisition-performance/pipeline/fastest-1440x900.png)、[自定义记录 1280×760](../../design/reviews/acquisition-performance/pipeline/interval-1280x760.png)、[自定义记录 1440×900](../../design/reviews/acquisition-performance/pipeline/interval-1440x900.png)。[渲染元数据](../../design/reviews/acquisition-performance/pipeline/render.json)记录实际尺寸、控件状态和保存帧数；均为隔离 Mock，不是仪器速度证据。
+真实 Qt 页面检查：最快 1280×760、最快 1440×900、自定义记录 1280×760、自定义记录 1440×900。[渲染元数据](../../design/reviews/acquisition-performance/pipeline/render.json)记录实际尺寸、控件状态和保存帧数；均为隔离 Mock，不是仪器速度证据。
 
 相同 Mock/Qt 图形组件下，对照旧 100 ms 轮询与新帧通知，各预热 1 秒、测量 3 秒：有效帧均收到 73 帧，显示 27/72 帧，收到到绘图中位延迟 21.25/3.31 ms，P95 为 41.10/6.04 ms。基线显示也只取最新帧，故延迟中位数不等于 50 ms；该对照只证明本机软件通知收益，不代表硬件扫描率。[完整对照](../../design/reviews/acquisition-performance/pipeline/display-comparison.json)。初始 QTest 长等待方式影响 Python 工作线程调度，未预热的小样本结果另存[初始测量](../../design/reviews/acquisition-performance/pipeline/display-initial-harness.json)，不用于改善结论；最终驱动使用 processEvents 与释放 GIL 的短 Python 等待。
 

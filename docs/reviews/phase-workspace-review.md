@@ -19,9 +19,9 @@
 
 使用 `scripts/review_phase_workspace.py` 运行正式 RealWindow 与隔离模拟会话，未访问硬件。检查 1440×900 和 1280×760 的设置、采集中和结果页；小窗口设置侧栏可纵向滚动。图上对数轴使用普通科学记数，避免上标字形缺失。
 
-![相噪与稳定度结果，模拟数据](../../design/reviews/phase-workspace/phase-results-1440.png)
 
-其他状态：[等待开始](../../design/reviews/phase-workspace/phase-ready.png)、[采集中](../../design/reviews/phase-workspace/phase-collecting.png)、[窄窗口](../../design/reviews/phase-workspace/phase-results-1280.png)。
+
+其他状态：等待开始、采集中、窄窗口。
 
 ## 未测边界
 

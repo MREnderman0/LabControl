@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from review_paths import review_directory
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, QRect
@@ -30,7 +32,7 @@ def settle(app, seconds=0.3):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path("build/power-panel-review"))
+    parser.add_argument("--output", type=Path, default=review_directory("power-panel-review"))
     args = parser.parse_args()
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")

@@ -8,6 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from review_paths import review_directory
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -23,7 +25,7 @@ from lab_control.ui.real_window import RealWindow  # noqa: E402
 
 
 def main() -> None:
-    destination = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".tools/signal-ui-review")
+    destination = Path(sys.argv[1]) if len(sys.argv) > 1 else review_directory("signal-ui-review")
     destination.mkdir(parents=True, exist_ok=True)
     app = QApplication([])
     app.setStyle("Fusion")

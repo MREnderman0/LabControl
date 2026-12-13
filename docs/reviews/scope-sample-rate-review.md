@@ -13,7 +13,7 @@
 
 可复现脚本：[离屏渲染](../../scripts/review_scope_sample_rate.py)。1280×760、1440×900，各 100%／150% DPI，检查采样率、底部触发、待更新和记录锁定四种状态，共 16 张截图；几何检查确认文字无截断、目标控件和固定底栏可见。
 
-节选：[只读采样率 / 1280×760](../../design/reviews/scope-sample-rate/scope-rate-1280x760-1.png)、[底部触发 / 150%](../../design/reviews/scope-sample-rate/scope-trigger-1440x900-1.5.png)、[待更新](../../design/reviews/scope-sample-rate/scope-stale-1280x760-1.5.png)。[100% 几何记录](../../design/reviews/scope-sample-rate/render-1.json)及[150% 几何记录](../../design/reviews/scope-sample-rate/render-1.5.json)随本批保存，图中的数值为合成数据，不作为仪器范围或实机验收证据。
+节选：只读采样率 / 1280×760、底部触发 / 150%、待更新。[100% 几何记录](../../design/reviews/scope-sample-rate/render-1.json)及[150% 几何记录](../../design/reviews/scope-sample-rate/render-1.5.json)随本批保存，图中的数值为合成数据，不作为仪器范围或实机验收证据。
 
 新增跨层测试使用 9404M 和 DHO924 独立型号适配器及其合成传输，覆盖单位、无效值、缓存更新、调参等待、失效、记录锁、断开重连、切换型号和卡片位置。命令日志确认页面刷新零新增查询；稳定单通道采集仍为 9404M 一次 WF、DHO924 PRE/DATA/PRE。
 

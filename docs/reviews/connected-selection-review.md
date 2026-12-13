@@ -26,12 +26,12 @@
 
 | 实际 DPR | 长单位与菜单 | 小窗口设备池 |
 | --- | --- | --- |
-| 1 | [幅度单位](../../design/reviews/ui-polish/dpr-1/amplitude-800.png)、[全部长单位](../../design/reviews/ui-polish/dpr-1/units-300.png) | [设备池](../../design/reviews/ui-polish/pool-1/pool-1000-current.png) |
-| 1.25 | [幅度单位](../../design/reviews/ui-polish/dpr-1.25/amplitude-800.png)、[动作菜单](../../design/reviews/ui-polish/pool-1.25/pool-1440-menu.png) | [设备池](../../design/reviews/ui-polish/pool-1.25/pool-1000-current.png) |
-| 1.5 | [波形](../../design/reviews/ui-polish/dpr-1.5/waveform-1440.png)、[长单位](../../design/reviews/ui-polish/dpr-1.5/units-300.png) | [设备池](../../design/reviews/ui-polish/pool-1.5/pool-1000-current.png) |
-| 2 | [幅度单位](../../design/reviews/ui-polish/dpr-2/amplitude-800.png)、[长单位](../../design/reviews/ui-polish/dpr-2/units-300.png) | [设备池](../../design/reviews/ui-polish/pool-2/pool-1000-current.png) |
+| 1 | 幅度单位、全部长单位 | 设备池 |
+| 1.25 | 幅度单位、动作菜单 | 设备池 |
+| 1.5 | 波形、长单位 | 设备池 |
+| 2 | 幅度单位、长单位 | 设备池 |
 
-[断开空态](../../design/reviews/ui-polish/dpr-1/disconnected-empty.png)。每个截图目录内的 `metrics.json` 保留实测尺寸；单位控件原文字区 33 像素现为至少 57 像素，长候选自动扩宽。控制页的两列结构保持不变。
+断开空态。每个截图目录内的 `metrics.json` 保留实测尺寸；单位控件原文字区 33 像素现为至少 57 像素，长候选自动扩宽。控制页的两列结构保持不变。
 
 复现示例：
 

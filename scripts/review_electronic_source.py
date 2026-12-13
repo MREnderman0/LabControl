@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from review_paths import review_directory
+
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -26,7 +28,7 @@ from lab_control.ui.real_window import RealWindow  # noqa: E402
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dpr", type=float, default=1)
-    parser.add_argument("--destination", type=Path, default=Path("design/reviews/electronic-signal-source"))
+    parser.add_argument("--destination", type=Path, default=review_directory("electronic-signal-source"))
     args = parser.parse_args()
     folder = args.destination / f"dpi-{round(args.dpr * 100)}"
     folder.mkdir(parents=True, exist_ok=True)

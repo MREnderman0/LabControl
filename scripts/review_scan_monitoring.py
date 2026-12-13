@@ -8,6 +8,8 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
+from review_paths import review_directory
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
@@ -24,7 +26,7 @@ from lab_control.ui.real_window import RealWindow
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path(".temp/reviews/m300-channel-list"))
+    parser.add_argument("--output", type=Path, default=review_directory("m300-channel-list"))
     output = parser.parse_args().output
     output.mkdir(parents=True, exist_ok=True)
     app = QApplication.instance() or QApplication([])

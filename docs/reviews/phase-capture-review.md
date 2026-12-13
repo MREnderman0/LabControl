@@ -15,7 +15,7 @@
 
 通过 `scripts/review_phase_workspace.py` 在 1440×900、1280×760 离屏生成并检查就绪、采集和完成状态，图中均为合成数据。新截图单独保存，不覆盖旧工作区批次。
 
-![固定一分钟采集完成，模拟数据](../../design/reviews/phase-capture/phase-results-1280.png)
+
 
 ## 实机边界
 

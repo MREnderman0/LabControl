@@ -5,14 +5,16 @@ recursive-include design/approved *.png
 recursive-include docs *.md *.json
 recursive-include config/examples *.toml *.json *.md
 recursive-include examples *.py *.md
-recursive-include scripts *.py *.ps1
+recursive-include scripts *.py *.ps1 *.cmd
 recursive-include tests *.py *.json
 recursive-include src/lab_control/ui/styles *.qss *.svg *.ico
 include src/lab_control/py.typed
 recursive-include src/lab_control/instruments/devices *.md *.json
 include deployment/components.json deployment/labcontrol.spec deployment/entry.py
+include deployment/installer/setup.nsi deployment/installer/legacy-graphite.1.json
 include deployment/payload-migration.json
 prune deployment/packages
 include deployment/packages/manifest.json deployment/packages/README.md
+include deployment/packages/ni-4882-26.8.0.contents.json
 include deployment/packages/python/requirements.txt
 recursive-include deployment/packages README.md Terms_of_use.pdf EUPL-EN.pdf

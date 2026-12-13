@@ -12,6 +12,8 @@ import os
 import time
 from pathlib import Path
 
+from review_paths import review_directory
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
@@ -80,7 +82,7 @@ def checkbox_gallery(output: Path, app: QApplication) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path("tmp/reviews/optical-power-30min"))
+    parser.add_argument("--output", type=Path, default=review_directory("optical-power-30min"))
     args = parser.parse_args()
     output = args.output
     output.mkdir(parents=True, exist_ok=True)

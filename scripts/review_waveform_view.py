@@ -8,6 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from review_paths import review_directory
+
 
 def render(output: Path, scale: str, waveform_file: Path | None = None) -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -139,7 +141,7 @@ def render(output: Path, scale: str, waveform_file: Path | None = None) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path("design/reviews/oscilloscope"))
+    parser.add_argument("--output", type=Path, default=review_directory("oscilloscope"))
     parser.add_argument("--scale", choices=("1", "1.25", "1.5"), default="1")
     parser.add_argument("--waveform-file", type=Path)
     args = parser.parse_args()

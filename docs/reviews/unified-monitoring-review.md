@@ -35,8 +35,8 @@
 
 | DPI | 最小窗口示例 | 默认窗口示例 | 几何及行为记录 |
 | --- | --- | --- | --- |
-| 100% | [最快](../../design/reviews/unified-monitoring/spectrum-fastest-1280x760-1.png) | [自定义](../../design/reviews/unified-monitoring/spectrum-interval-1440x900-1.png) | [JSON](../../design/reviews/unified-monitoring/render-1.json) |
-| 125% | [最快](../../design/reviews/unified-monitoring/spectrum-fastest-1280x760-1.25.png) | [自定义](../../design/reviews/unified-monitoring/spectrum-interval-1440x900-1.25.png) | [JSON](../../design/reviews/unified-monitoring/render-1.25.json) |
-| 150% | [最快](../../design/reviews/unified-monitoring/spectrum-fastest-1280x760-1.5.png) | [自定义](../../design/reviews/unified-monitoring/spectrum-interval-1440x900-1.5.png) | [JSON](../../design/reviews/unified-monitoring/render-1.5.json) |
+| 100% | 最快 | 自定义 | [JSON](../../design/reviews/unified-monitoring/render-1.json) |
+| 125% | 最快 | 自定义 | [JSON](../../design/reviews/unified-monitoring/render-1.25.json) |
+| 150% | 最快 | 自定义 | [JSON](../../design/reviews/unified-monitoring/render-1.5.json) |
 
 可用 [渲染脚本](../../scripts/review_monitoring_cadence.py) 分别传入 `--scale 1`、`--scale 1.25`、`--scale 1.5` 复现。脚本不开始记录、不导出数据、不扫描或连接真实设备。

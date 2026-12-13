@@ -25,9 +25,9 @@
 
 截图目录：[100%](../../design/reviews/electronic-signal-source/dpi-100/)、[125%](../../design/reviews/electronic-signal-source/dpi-125/)、[150%](../../design/reviews/electronic-signal-source/dpi-150/)。每档包含双通道、四通道顶部／底部、射频、焦点、波形菜单、参考源弹窗及最大化共 17 张截图，另有 `metrics.json` 保存实际卡片几何与滚动范围。
 
-![默认双通道页面](../../design/reviews/electronic-signal-source/dpi-100/dual-1440.png)
 
-![参考源设置](../../design/reviews/electronic-signal-source/dpi-100/dialog-1440.png)
+
+
 
 ## 自动化覆盖与协议契约
 

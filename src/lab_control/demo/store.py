@@ -1,23 +1,18 @@
 from __future__ import annotations
 
-from collections import Counter
-
 from PySide6.QtCore import QObject, Signal
 
 from lab_control.domain.models import (
-    CategoryStats,
     ConnectionState,
-    DemoSnapshot,
     DeviceCategory,
     DeviceSummary,
     LabMode,
-    now_label,
     update_device,
 )
 
 
 class DemoStore(QObject):
-    """Small in-memory state store used only by the UI design shell."""
+    """In-memory examples for offline mode and connection-state tests."""
 
     changed = Signal()
     status_changed = Signal(str)
@@ -25,8 +20,6 @@ class DemoStore(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._mode = LabMode.ELECTRONIC
-        self._last_scan_at = now_label()
-        self._status_message = "设计演示已就绪 · 未连接真实设备"
         self._devices = list(self._seed_devices())
 
     @staticmethod
@@ -126,38 +119,14 @@ class DemoStore(QObject):
     def mode(self) -> LabMode:
         return self._mode
 
-    def snapshot(self) -> DemoSnapshot:
-        return DemoSnapshot(
-            self._mode,
-            tuple(self._devices),
-            self._last_scan_at,
-            self._status_message,
-        )
-
     def visible_devices(self) -> tuple[DeviceSummary, ...]:
         return tuple(device for device in self._devices if self._mode in device.supported_modes)
-
-    def devices_for_category(self, category: DeviceCategory) -> tuple[DeviceSummary, ...]:
-        return tuple(device for device in self.visible_devices() if device.category is category)
-
-    def category_stats(self, category: DeviceCategory) -> CategoryStats:
-        devices = self.devices_for_category(category)
-        counts = Counter(device.connection_state for device in devices)
-        return CategoryStats(
-            category=category,
-            discovered=len(devices),
-            connected=counts[ConnectionState.CONNECTED],
-            disconnected=counts[ConnectionState.DISCONNECTED],
-            errors=counts[ConnectionState.ERROR],
-            bound=sum(device.slot_name is not None for device in devices),
-            visible=bool(devices),
-        )
 
     def set_mode(self, mode: LabMode) -> None:
         if mode is self._mode:
             return
         self._mode = mode
-        self._set_status(f"已切换到{mode.label} · 仅更新设计演示状态")
+        self.status_changed.emit(f"已切换到{mode.label} · 仅更新设计演示状态")
         self.changed.emit()
 
     def toggle_connection(self, device_id: str) -> None:
@@ -170,15 +139,6 @@ class DemoStore(QObject):
                 else ConnectionState.CONNECTED
             )
             self._devices[index] = update_device(device, connection_state=new_state, last_updated="刚刚")
-            self._set_status(f"{device.model} 已演示{new_state.label} · 不会连接真实设备")
+            self.status_changed.emit(f"{device.model} 已演示{new_state.label} · 不会连接真实设备")
             self.changed.emit()
             return
-
-    def scan_demo(self) -> None:
-        self._last_scan_at = now_label()
-        self._set_status(f"演示扫描完成 · {len(self._devices)} 台示例设备")
-        self.changed.emit()
-
-    def _set_status(self, message: str) -> None:
-        self._status_message = message
-        self.status_changed.emit(message)

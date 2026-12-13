@@ -43,7 +43,7 @@
 | 1024/800 低高度 | 保持展开侧栏和双列，纵向滚动后可访问操作按钮；不缩小字号 |
 | 色彩与焦点 | 沿用单一琥珀主题、原焦点边框及禁用色，无新增主题覆盖 |
 
-截图：[双通道 1440](../../design/reviews/signal-sync/awg-1440.png)、[双通道 1100](../../design/reviews/signal-sync/awg-1100.png)、[射频 1100](../../design/reviews/signal-sync/rf-1100.png)、[800 低分辨率](../../design/reviews/signal-sync/awg-800.png)、[滚动后操作按钮](../../design/reviews/signal-sync/awg-actions-800.png)、[草稿差异](../../design/reviews/signal-sync/draft-1100.png)、[过期状态](../../design/reviews/signal-sync/stale-1100.png)。全部截图及窗口/列数/侧栏尺寸见 [metrics.json](../../design/reviews/signal-sync/metrics.json)。
+截图：双通道 1440、双通道 1100、射频 1100、800 低分辨率、滚动后操作按钮、草稿差异、过期状态。全部截图及窗口/列数/侧栏尺寸见 [metrics.json](../../design/reviews/signal-sync/metrics.json)。
 
 ## 同步性能记录
 

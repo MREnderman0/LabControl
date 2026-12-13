@@ -1,12 +1,15 @@
 # 验收记录
 
-每份报告只描述对应批次的环境、范围和证据；自动化、离屏及人工检查分开记录。截图保留 design/reviews 原位置。历史测试数量与结论仅对应各报告批次。
+每份报告只描述对应批次的环境、范围和证据；自动化、离屏及人工检查分开记录。截图保存在 design/reviews 下对应目录。历史测试数量与结论仅对应各报告批次。
+
+2026-12-06 清理了石墨改版前的 363 张琥珀版界面截图，其中 362 张来自 `design/reviews`，另 1 张为 `design/approved/card-overview.png`。报告文字与 JSON 度量保留，原链接改为文字。需要原图时可从提交 `334ba6a` 及以前的 Git 历史取回。
 
 现行操作以[使用指南](../guides/control-and-monitoring.md)为准，工程步骤以[软件验证](../development/software-validation.md)及[部署规范](../development/desktop-deployment.md)为准；本目录不滚动更新旧批次的通过数字。
 
 - [石墨版监视列表记录、历史曲线与缩放验收](graphite-watch-recording-2026-11-27.md)
 - [PM100D2 与 KDC101 接入、回零及往返验收](../../design/reviews/2026-12-06-thorlabs/README.md)
 - [PM100D 与 PM100D2 界面对齐及前端复核](../../design/reviews/2026-12-07-power-alignment/README.md)
+- [频率计布局与 E70 目标回执审查修复（2026-12-06）](../../design/reviews/2026-12-06-frontend-fixes/README.md)
 - [项目遗漏与开发产物复审（2026-10-24）](project-audit-2026-10-24.md)
 - [Agent 协作实验软件验证（2026-10-29）](agent-collaboration-2026-10-29.md)
 - [系统性优化提交前复审（2026-10-22）](precommit-review-2026-10-22.md)

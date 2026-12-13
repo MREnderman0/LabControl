@@ -20,9 +20,9 @@
 
 使用正式主题在 1280×760、1440×900 和 100%/150% DPI 渲染页面、总览、记录锁定与等待状态。生成入口：[review_waveform_view.py](../../scripts/review_waveform_view.py)。历史数据只写入本机忽略目录；提交的图片均为 Mock。
 
-- [1280×760 页面](../../design/reviews/oscilloscope/page-1280x760-1.png)
-- [监测总览](../../design/reviews/oscilloscope/overview-1280x760-1.png)
-- [记录期间锁定](../../design/reviews/oscilloscope/recording-locked-1.png)
+- 1280×760 页面
+- 监测总览
+- 记录期间锁定
 - [100% 绘图记录](../../design/reviews/oscilloscope/render-1.json)
 - [150% 绘图记录](../../design/reviews/oscilloscope/render-1.5.json)
 

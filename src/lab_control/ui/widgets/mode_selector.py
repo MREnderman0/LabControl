@@ -1,54 +1,9 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from lab_control.domain.models import LabMode
-
-
-class ModeBadge(QFrame):
-    """Read-only mode indicator used in the global top bar."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("modeBadge")
-        self.setFixedHeight(30)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(9, 3, 9, 3)
-        layout.setSpacing(5)
-        self.dot = QLabel("●")
-        self.dot.setObjectName("modeBadgeDot")
-        self.label = QLabel()
-        self.label.setObjectName("modeBadgeLabel")
-        layout.addWidget(self.dot)
-        layout.addWidget(self.label)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.set_mode(LabMode.ELECTRONIC)
-
-    def set_mode(self, mode: LabMode) -> None:
-        self.label.setText(mode.label)
-        self.setProperty("mode", mode.value)
-        self.style().unpolish(self)
-        self.style().polish(self)
-
-
-class DemoBadge(QFrame):
-    """Small read-only marker for the in-memory design shell."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("demoBadge")
-        self.setFixedHeight(30)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(9, 3, 9, 3)
-        layout.setSpacing(5)
-        dot = QLabel("●")
-        dot.setObjectName("demoBadgeDot")
-        label = QLabel("演示版")
-        label.setObjectName("demoBadgeLabel")
-        layout.addWidget(dot)
-        layout.addWidget(label)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
 
 class ModeSegmentedControl(QFrame):
