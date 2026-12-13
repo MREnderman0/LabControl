@@ -57,7 +57,7 @@ def supported_modes(source, grant, definition):
 
 
 def render(path, batch, source, check):
-    from lab_control.ui.widgets.publication_figure import export_figure
+    from lab_control.rendering.publication_figure import export_figure
 
     curves = []
     units = set()

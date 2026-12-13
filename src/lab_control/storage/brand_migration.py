@@ -11,7 +11,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from lab_control.application.leases import FileLease
+from lab_control.file_lease import FileLease
 
 
 def _link_directory(link: Path, target: Path) -> None:

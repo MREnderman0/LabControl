@@ -204,8 +204,8 @@ def render_asset(rows: list[dict[str, Any]], destination: Path, preference: dict
 
 def update_documents(root: Path) -> None:
     """Serialize current-view updates across processes, then reread all available summaries."""
-    from lab_control.application.leases import FileLease
     from lab_control.domain.instruments import DeviceError
+    from lab_control.file_lease import FileLease
 
     root = root.resolve()
     lease = None

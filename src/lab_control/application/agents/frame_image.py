@@ -58,7 +58,7 @@ class FrameImage:
             return not self.published and time.monotonic() >= self.deadline
 
     def save(self, batch, kind, channel, slot, definition, authorize):
-        from lab_control.ui.widgets.publication_figure import export_figure
+        from lab_control.rendering.publication_figure import export_figure
 
         self.checkpoint()
         validate_recorded_batch(batch)

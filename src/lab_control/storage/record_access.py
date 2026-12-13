@@ -8,8 +8,8 @@ import threading
 from collections.abc import Iterable
 from pathlib import Path
 
-from lab_control.application.leases import FileLease
 from lab_control.domain.instruments import DeviceError
+from lab_control.file_lease import FileLease
 
 
 class RecordAccess:

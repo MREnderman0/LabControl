@@ -487,7 +487,7 @@ def test_scope_display_uses_recorded_offsets_but_cursor_and_pngs_stay_physical(
         rendered.extend(curves)
         export_figure(path, curves, *args, **kwargs)
 
-    monkeypatch.setattr("lab_control.ui.widgets.publication_figure.export_figure", render)
+    monkeypatch.setattr("lab_control.rendering.publication_figure.export_figure", render)
     result = service.process(scan_recordings((context.root,))[0]).result(20)
     assert not result[0]["error"]
     assert len(rendered) == 10
@@ -610,7 +610,7 @@ def test_png_failure_and_cancellation_keep_published_result(qapp, service, tmp_p
     assert (folder / "png.json").read_bytes() == previous
     assert not list((folder / "图片").glob(".processing-*"))
     monkeypatch.setattr(
-        "lab_control.ui.widgets.publication_figure.export_figure",
+        "lab_control.rendering.publication_figure.export_figure",
         lambda *a, **k: (_ for _ in ()).throw(OSError("PNG write failed")),
     )
     outcome = service.process(entry).result(20)

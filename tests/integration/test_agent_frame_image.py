@@ -50,7 +50,7 @@ def capture(service, scope, channel, key):
     [("rs.rto64", 2, "RTO64-CH2-波形"), ("rigol.dsa815", 1, "DSA815-TRACE1-频谱")],
 )
 def test_ofc_frame_image(experiment, model, channel, label, monkeypatch):
-    from lab_control.ui.widgets import publication_figure
+    from lab_control.rendering import publication_figure
 
     runtime = experiment
     device = connect(runtime, model)
@@ -146,7 +146,7 @@ def test_failed_capture_and_timeout_never_publish(experiment, monkeypatch, tmp_p
 
 
 def test_share_write_denied_and_render_exceeding_deadline(experiment, monkeypatch, tmp_path):
-    from lab_control.ui.widgets import publication_figure
+    from lab_control.rendering import publication_figure
 
     agent = experiment.agent
     device = connect(experiment, "rigol.dsa815")
@@ -225,7 +225,7 @@ def test_named_frame(experiment, tmp_path, monkeypatch, model, source, mode):
     import csv
     import hashlib
 
-    from lab_control.ui.widgets import publication_figure
+    from lab_control.rendering import publication_figure
 
     agent = experiment.agent
     device = connect(experiment, model)

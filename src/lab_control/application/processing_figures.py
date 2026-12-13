@@ -105,7 +105,7 @@ def generate_pngs(
     stays available until the replacement set and its manifest are published.
     """
     from lab_control.instruments.registry import DEVICE_DEFINITIONS
-    from lab_control.ui.widgets.publication_figure import export_figure
+    from lab_control.rendering.publication_figure import export_figure
 
     folder = filesystem_path(folder)
     reader = ResultReader(folder)
@@ -202,7 +202,7 @@ def generate_pngs(
                 progress(index, len(groups))
             stats = info.get("temperature_statistics", {})
             if stats.get("channels"):
-                from lab_control.ui.widgets.publication_table import export_table
+                from lab_control.rendering.publication_table import export_table
 
                 name = "温度峰峰值.png"
                 path = staging / name

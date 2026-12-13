@@ -202,7 +202,7 @@ def prepare_component(
     download: bool = True,
 ) -> dict:
     """Prepare in a per-user cache; an OS lease prevents overlapping cache mutations."""
-    from lab_control.application.leases import FileLease
+    from lab_control.file_lease import FileLease
 
     cache = (cache or user_cache()).resolve()
     result = {"id": component["id"], "state": "blocked", "installed": False, "hardware_accepted": False}
