@@ -99,10 +99,13 @@ class AgentLedger:
     def tasks(self, *, active_only: bool = False) -> list[dict]:
         with self.repository.lock:
             # The restart pass must see all active rows, including older requests.
-            query = "SELECT document FROM agent_tasks ORDER BY rowid DESC"
-            rows = self.repository.db.execute(query + ("" if active_only else " LIMIT 200")).fetchall()
-        values = [json.loads(row[0]) for row in rows]
-        return [v for v in values if v["state"] in ACTIVE] if active_only else values
+            query = "SELECT document FROM agent_tasks"
+            if active_only:
+                query += " WHERE json_extract(document, '$.state') IN (SELECT value FROM json_each(?))"
+            query += " ORDER BY rowid DESC" if active_only else " ORDER BY rowid DESC LIMIT 200"
+            params = (json.dumps(sorted(ACTIVE)),) if active_only else ()
+            rows = self.repository.db.execute(query, params).fetchall()
+        return [json.loads(row[0]) for row in rows]
 
     def save_artifact(self, value: dict) -> None:
         self.save_artifacts([value])
@@ -116,11 +119,13 @@ class AgentLedger:
 
     def artifacts(self, task_id: str = "") -> list[dict]:
         with self.repository.lock:
+            query = "SELECT document FROM agent_artifacts"
+            if task_id:
+                query += " WHERE json_extract(document, '$.task_id') = ?"
             rows = self.repository.db.execute(
-                "SELECT document FROM agent_artifacts ORDER BY rowid DESC"
+                query + " ORDER BY rowid DESC", (task_id,) if task_id else ()
             ).fetchall()
-        values = [json.loads(row[0]) for row in rows]
-        return [v for v in values if not task_id or v["task_id"] == task_id]
+        return [json.loads(row[0]) for row in rows]
 
     def artifact(self, artifact_id: str) -> tuple[dict, Path]:
         with self.repository.lock:

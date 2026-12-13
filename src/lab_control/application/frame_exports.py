@@ -113,7 +113,10 @@ class FrameExportService:
                 mode, "single_frame", device_id=device_id, channels=request.channels
             )
             read = owner.sessions.submit(
-                device_id, "observe" if request.kind == "status" else "acquire", request
+                device_id,
+                "observe" if request.kind == "status" else "acquire",
+                request,
+                _recording_export=task if task and task.recording else None,
             )
             owner.capture_saves[device_id] = CaptureSave(read, result, mode, save_context=context)
             read.add_done_callback(lambda _future: owner.wake.set())

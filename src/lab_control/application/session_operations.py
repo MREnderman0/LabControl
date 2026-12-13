@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from copy import deepcopy
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -119,6 +120,7 @@ class SessionOperations:
         operation: str,
         argument: Any,
         *,
+        control_reserved: bool,
         quiet: bool = False,
         submitted_at: float | None = None,
     ) -> Any:
@@ -131,7 +133,7 @@ class SessionOperations:
             session.background_read = False
             if session.state == "error" or (session.state == "degraded" and not safe_stop):
                 session.pending -= 1
-                if manager._controls_instrument(operation, argument):
+                if control_reserved:
                     session.control_pending -= 1
                 raise DeviceError("Previous I/O failed; queued command was not sent", "disconnected")
             session.state, session.active_task = "busy", operation
@@ -203,6 +205,7 @@ class SessionOperations:
                 # before I/O, including paths where the adapter raises instead of returning.
                 with manager.lock:
                     session.configuration_version += 1
+                    session.last_applied.pop(argument.channel, None)
                 # Opted-in models own selective invalidation, including failure paths.
                 if not getattr(adapter, "supports_control_updates", False):
                     manager._invalidate_acquisition(session, "apply")
@@ -236,6 +239,9 @@ class SessionOperations:
                     manager._cache_readings(session, result.control_update.readings)
                 elif result.outcome != "success":
                     manager._invalidate_acquisition(session, "error")
+                if result.outcome == "success" and session.state != "degraded":
+                    with manager.lock:
+                        session.last_applied[argument.channel] = (session.session_id, deepcopy(result))
             elif operation == "single":
                 manager.prepare_first_acquisition(session, argument.request)
                 result = argument.capture(
@@ -380,7 +386,7 @@ class SessionOperations:
                     session.last_error = session.last_error or previous_error
                 session.background_read = False
                 session.pending -= 1
-                if manager._controls_instrument(operation, argument):
+                if control_reserved:
                     session.control_pending -= 1
                 session.active_task = "monitoring" if session.monitoring else ""
                 if session.state == "busy":

@@ -173,7 +173,7 @@ class MonitoringService:
             if self.closing:
                 raise DeviceError("Monitoring is closing")
             task = self.tasks.get(device_id)
-            if task and task.stopping:
+            if task and not task.running and (task.stopping or device_id in self.capture_saves):
                 raise DeviceError("Wait until the current monitoring batch has stopped", "task_busy")
             if task and task.running and task.record_kinds is not None:
                 raise DeviceError("独立面板正在采集，请从对应面板管理", "task_busy")
@@ -221,9 +221,7 @@ class MonitoringService:
                             device_id, task, mode=mode, on_failure=restore_task, batch=batch
                         )
                     else:
-                        self.sessions.set_monitoring(
-                            device_id, True, bool(task.recording or task.recording_preparation)
-                        )
+                        self.sessions.set_monitoring(device_id, True, task.recording_locked, owner=task)
                 except Exception:
                     task.watch_owned = was_watch_owned
                     (
@@ -236,14 +234,17 @@ class MonitoringService:
                         task.recording,
                     ) = previous
                     try:
-                        self.sessions.set_monitoring(device_id, True, bool(task.recording))
+                        self.sessions.set_monitoring(device_id, True, task.recording_locked, owner=task)
                     except DeviceError:
                         with self.sessions.lock:
                             session = self.sessions.sessions.get(device_id)
-                            if session is not None:
-                                session.recording = bool(task.recording)
+                            if session is not None and session.monitor_owner is task:
+                                session.recording = task.recording_locked
                     raise
             else:
+                if task:
+                    # Binary completion can race a restart before the scheduler's next tick.
+                    self._settle_stopped(device_id, task)
                 candidate = MonitorTask(merged, mode, interval, record_interval, once=once)
                 if ensure_continuous:
                     candidate.notice = "等待触发 · 等待首帧"
@@ -276,10 +277,10 @@ class MonitoringService:
                             device_id, candidate, mode=mode, new_task=True, batch=batch
                         )
                     else:
-                        self.sessions.set_monitoring(device_id, True, False)
+                        self.sessions.set_monitoring(device_id, True, False, owner=candidate)
                 except Exception:
                     self.tasks.pop(device_id, None)
-                    self.sessions.set_monitoring(device_id, False)
+                    self.sessions.set_monitoring(device_id, False, owner=candidate)
                     raise
             self.audit.try_record("monitor_started", device_id=device_id, requests=merged, mode=mode)
         self.wake.set()
@@ -468,12 +469,8 @@ class MonitoringService:
         next_mode = mode or task.mode
         if next_mode not in WORKSPACE_MODES:
             raise ValidationError("Invalid recording mode")
-        previous_lock = bool(
-            task.pending_record_session
-            or task.write_pending
-            or (task.recorder and not task.recorder.binary_done)
-        )
-        self.sessions.set_monitoring(device_id, True, True)
+        previous_lock = task.recording_locked
+        self.sessions.set_monitoring(device_id, True, True, owner=task)
         try:
             context = self.repository.new_save_context(
                 next_mode,
@@ -574,7 +571,13 @@ class MonitoringService:
 
     def _recording_completed(self, device_id: str, recorder: Recording) -> None:
         state = recorder.snapshot()
-        error = state.get("error") or state.get("csv_error") or ""
+        error = (
+            state.get("error")
+            or state.get("csv_error")
+            or state.get("pause_reason")
+            or state.get("paused")
+            or ""
+        )
         with self.lock:
             self._recording_result_id += 1
             result = {
@@ -671,6 +674,18 @@ class MonitoringService:
         with self.lock:
             return self.stop_revisions.get(device_id, 0)
 
+    def _settle_stopped(self, device_id: str, task: MonitorTask) -> None:
+        """Under the monitor lock, release the task once and settle its own stop waiter."""
+        if task.running or task.stopping or device_id in self.capture_saves:
+            return
+        if not task.occupancy_released:
+            self.sessions.set_monitoring(device_id, False, owner=task)
+            task.occupancy_released = True
+            task.clear_recording_intent()
+        waiter = task.stop_future
+        if waiter and not waiter.done() and (not task.recorder or task.recorder.finished.done()):
+            waiter.set_result(None)
+
     def stop(self, device_id: str, *, preserve_intent: bool = False) -> Future[Any]:
         with self.lock:
             if not preserve_intent:
@@ -682,6 +697,7 @@ class MonitoringService:
                 return result
             if task.stop_future and not task.stop_future.done():
                 return task.stop_future
+            result.set_running_or_notify_cancel()
             task.running = False
             self.recovery.cancel(task)
             task.clear_recording_intent()
@@ -699,6 +715,7 @@ class MonitoringService:
                     self.wake.set()
 
                 task.recorder.finished.add_done_callback(recorded)
+            self._settle_stopped(device_id, task)
         self.wake.set()
         return result
 
@@ -728,16 +745,7 @@ class MonitoringService:
             else:
                 task.clear_recording_intent()
                 task.recording_cancelled = True
-                self.sessions.set_monitoring(
-                    device_id,
-                    True,
-                    bool(
-                        task.recording_preparation
-                        or task.pending_record_session
-                        or task.write_pending
-                        or (task.recorder and not task.recorder.binary_done)
-                    ),
-                )
+                self.sessions.set_monitoring(device_id, True, task.recording_locked, owner=task)
             self.audit.try_record(
                 "monitor_recording",
                 device_id=device_id,

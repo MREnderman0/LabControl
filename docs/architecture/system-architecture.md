@@ -16,6 +16,10 @@
 | application/ | Runtime 生命周期、每设备 worker、租约、安全校验和事件 |
 | application/agents/、agent/、storage/agent_ledger.py | Qt 无关的实验授权/任务门面、官方 MCP 传输与 stdio 连接器、持久去重和产物索引 |
 | storage/ | SQLite 库存/扫描、JSONL 日志、CSV/NPZ/Touchstone/报告 |
+| file_lease.py | 存储、维护和设备会话共用的进程间文件锁，原 application/leases.py 继续导出相同的类 |
+| rendering/ | 论文插图和表格导出，调用时加载 Qt，无需加载应用窗口或仪器页面 |
+| application/agents/task_tracking.py、artifacts.py | 跟踪任务、持久化结束状态、登记产物和检查访问范围，service.py 保留公共入口 |
+| storage/recording_source.py、batch_manifest.py、provenance.py | 历史帧只读校验、批次成员管理和采集程序版本证据 |
 | cli/ | 环境诊断、扫描、只读测试、设置和采集 |
 | ui/real_window.py、ui/controller.py | 共用应用窗口、总览、Qt 快照/Future 桥接 |
 | ui/pages/device_control/ | 能力表单、单位、草稿、数组表格/预览、确认与结果 |
@@ -26,7 +30,6 @@
 | storage/recording_workers.py、audit.py | 二进制消费与 CSV 子进程监督；有界审计失败证据 |
 | ui/workspace/ | 导航、总览、动作、对话框、关闭协作模块；RealWindow 保留入口、控件与组装 |
 | demo/workspace.py、demo/instrument.py | 24 台 A/B Mock 和参数相关模拟数据 |
-| ui/main_window.py | 旧设计壳子，仅保留历史回归，不再作为启动入口 |
 
 配置模板在 config/examples；用户使用示例在 examples；生成器和检查入口在 scripts；公共测试在 tests，型号测试及夹具在各型号包。根 conftest.py 覆盖两棵测试树，历史 tests/hardware 入口无条件跳过。厂商 DLL、临时下载和现场数据均在源码外。
 

@@ -113,6 +113,32 @@ def test_shared_monitor_recording_stop_and_artifacts(experiment):
     assert not runtime.sessions.sessions[device].controls_locked
 
 
+def test_paused_recording_reports_partial_even_after_drain(experiment, monkeypatch):
+    runtime, service, client, grant, device = experiment
+    create = runtime.repository.create_recording
+
+    def limited(*args, **kwargs):
+        recording = create(*args, **kwargs)
+        recording.max_frames = 0
+        return recording
+
+    monkeypatch.setattr(runtime.repository, "create_recording", limited)
+    task = service.start_recording(client, grant, device, {"kind": "waveform"}, "pause-1", 0.05)
+    deadline = time.monotonic() + 5
+    while True:
+        status = service.get_task_status(client, grant, task["id"])
+        if status.get("code") == "recording_paused":
+            break
+        assert time.monotonic() < deadline, status
+        time.sleep(0.01)
+    assert status["error"]
+    if status["state"] != "partial":
+        stop = service.stop_task(client, grant, task["id"], "pause-stop")
+        assert wait_task(service, client, grant, stop)["state"] == "completed"
+    result = wait_task(service, client, grant, task)
+    assert result["state"] == "partial" and result["result"]["pause_reason"]
+
+
 def test_operator_stop_during_recording_setup_reports_cancelled(experiment, monkeypatch):
     runtime, service, client, grant, device = experiment
     entered, release = threading.Event(), threading.Event()
@@ -320,6 +346,29 @@ def test_read_only_connect_and_restart_never_replays(tmp_path):
             service.list_slots(client, grant)
         assert service.ledger.get("lost-command")["state"] == "interrupted"
         assert not runtime.sessions.sessions
+
+
+def test_ledger_recovers_old_active_task_beyond_recent_limit_and_filters_files(tmp_path):
+    from lab_control.storage.agent_ledger import AgentLedger
+    from lab_control.storage.repository import Repository
+
+    repo = Repository(tmp_path)
+    try:
+        ledger = AgentLedger(repo)
+        for n in range(202):
+            task = dict(
+                id=str(n), client_id="offline", request_id=str(n), state="completed" if n else "running"
+            )
+            ledger.insert(task, ledger.fingerprint(task))
+        assert len(ledger.tasks()) == 200
+        assert [t["id"] for t in ledger.tasks(active_only=True)] == ["0"]
+        ledger.save_artifacts([{"id": "a", "task_id": "0"}, {"id": "b", "task_id": "1"}])
+        assert [a["id"] for a in ledger.artifacts("0")] == ["a"]
+        assert ledger.artifacts("missing") == []
+        assert len(ledger.artifacts()) == 2
+        assert AgentLedger(repo).get("0")["state"] == "interrupted"
+    finally:
+        repo.close()
 
 
 def test_stdio_connector_has_only_protocol_stdout(experiment, tmp_path):

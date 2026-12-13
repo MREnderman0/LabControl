@@ -9,7 +9,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from lab_control.application.config import ConnectionConfig
 from lab_control.domain.instruments import ValidationError
@@ -116,7 +116,7 @@ class StaticAddress:
     @classmethod
     def from_value(cls, value: object) -> "StaticAddress":
         if isinstance(value, str):
-            return cls(uuid4().hex, value)
+            value = {"address": value}
         if not isinstance(value, dict):
             raise ValidationError("静态地址列表数据格式无效")
         address = str(value.get("address", ""))
@@ -125,8 +125,8 @@ class StaticAddress:
                 "kind", "serial" if re.fullmatch(r"(?:COM|ASRL)\s*\d+(?:::INSTR)?", address, re.I) else "ip"
             )
         )
-        return cls(
-            str(value.get("id") or uuid4().hex),
+        entry = cls(
+            str(value.get("id") or ""),
             address,
             int(value.get("port", DEFAULT_PORT)),
             str(value.get("adapter", DEFAULT_ADAPTER)),
@@ -136,6 +136,13 @@ class StaticAddress:
             int(value.get("baud_rate", 9600)),
             str(value.get("source_address", "")),
         )
+        if not entry.id:
+            # Old lists have no key. Keep reads side-effect free and persist on the next edit.
+            from dataclasses import replace
+
+            key = f"labcontrol:static:{entry.adapter}:{entry.resource.upper()}"
+            return replace(entry, id=uuid5(NAMESPACE_URL, key).hex)
+        return entry
 
 
 class StaticAddressStore:

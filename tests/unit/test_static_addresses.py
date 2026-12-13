@@ -6,6 +6,25 @@ from lab_control.domain.instruments import ValidationError
 from lab_control.storage.repository import Repository
 
 
+@pytest.mark.parametrize("old", ["192.168.0.120", {"address": "192.168.0.120", "label": "旧设备"}])
+def test_legacy_address_selection_survives_rereads_and_edit(tmp_path, old):
+    from lab_control.application.static_addresses import STATIC_ADDRESSES_KEY
+
+    repository = Repository(tmp_path)
+    try:
+        repository.save_workspace(STATIC_ADDRESSES_KEY, [old])
+        store = StaticAddressStore(repository)
+        (entry,) = store.entries()
+        assert StaticAddressStore(repository).by_ids([entry.id]) == (entry,)
+        assert repository.load_workspace(STATIC_ADDRESSES_KEY) == [old]
+        updated = store.add("192.168.0.121", edit_id=entry.id)
+        assert updated.id == entry.id
+        assert store.remove([entry.id]) == 1
+        assert store.entries() == ()
+    finally:
+        repository.close()
+
+
 def test_static_addresses_round_trip_and_provider_uses_exact_socket(tmp_path):
     repository = Repository(tmp_path)
     try:

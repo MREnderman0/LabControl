@@ -70,6 +70,7 @@ class MonitorTask:
     error: str = ""
     last_path: str = ""
     stop_future: Future[Any] | None = None
+    occupancy_released: bool = False
     record_session: str = ""
     acquisition_context_id: str = ""
     monitoring_context_id: str = field(default_factory=lambda: uuid4().hex)
@@ -116,6 +117,17 @@ class MonitorTask:
         self.recording_started_at = 0.0
         if self.record_kinds is not None:
             self.record_kinds.clear()
+
+    @property
+    def recording_locked(self) -> bool:
+        """Hold admission through binary draining, independently of the CSV worker."""
+        return bool(
+            self.recording
+            or self.recording_preparation
+            or self.pending_record_session
+            or self.write_pending
+            or (self.recorder and not self.recorder.binary_done)
+        )
 
     @property
     def stopping(self) -> bool:

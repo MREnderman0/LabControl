@@ -5,7 +5,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, TypeVar
 from uuid import uuid4
 
 from lab_control.application.acquisition_pipeline import validate_cadence
@@ -21,6 +21,7 @@ from lab_control.application.recordings import retain_recording
 from lab_control.application.session_operations import SessionOperations
 from lab_control.domain.instruments import (
     AcquisitionRequest,
+    ApplyResult,
     CapabilitySnapshot,
     ControlUpdate,
     DeviceCommand,
@@ -39,6 +40,9 @@ from lab_control.storage.audit import AuditSink
 from lab_control.storage.recording import Recording
 from lab_control.storage.repository import Repository
 from lab_control.transport.diagnostics import AcquisitionStatistics
+
+if TYPE_CHECKING:
+    from lab_control.application.monitoring_state import MonitorTask
 
 _Result = TypeVar("_Result")
 
@@ -92,12 +96,14 @@ class DeviceSession:
     stream_future: Future[Any] | None = None
     closing: bool = False
     monitoring: bool = False
+    monitor_owner: MonitorTask | None = field(default=None, repr=False, compare=False)
     recording: bool = False
     configuration_version: int = 0
     control_pending: int = 0
     single_capture: Any = None
     settings: dict[tuple[int, str], ParameterReading] = field(default_factory=dict)
     frames: dict[tuple[int, str], SettingsFrame] = field(default_factory=dict)
+    last_applied: dict[int, tuple[str, ApplyResult]] = field(default_factory=dict)
     read_sequence: int = 0
     control_group: bool = False
     capability_snapshot: CapabilitySnapshot | None = None
@@ -211,6 +217,17 @@ class SessionManager:
             session = self.sessions.get(device_id)
             return dict(session.frames) if session else {}
 
+    def last_applied(self, device_id: str, channel: int) -> ApplyResult | None:
+        """Last confirmed command on a channel in this connection, never a current setpoint."""
+        with self.lock:
+            session = self.sessions.get(device_id)
+            if session is None or session.state not in {"connected", "busy"}:
+                return None
+            receipt = session.last_applied.get(channel)
+            if receipt is None or receipt[0] != session.session_id:
+                return None
+            return deepcopy(receipt[1])
+
     def _cache_readings(self, session: DeviceSession, readings: tuple[ParameterReading, ...]) -> None:
         with self.lock:
             for reading in readings:
@@ -253,7 +270,7 @@ class SessionManager:
         argument: Any = None,
         *,
         quiet: bool = False,
-        scheduled_observation: bool = False,
+        monitor_owner: MonitorTask | None = None,
         before_io: Callable[[DeviceSession], None] | None = None,
     ) -> Future[Any] | None:
         """Atomically reserve an idle worker; background jobs never form a queue."""
@@ -268,16 +285,15 @@ class SessionManager:
                 or session.pending
                 or session.control_group
                 or (quiet and (session.monitoring or session.recording))
-                or (
-                    session.controls_locked
-                    and (
-                        operation == "read_settings" or (operation == "observe" and not scheduled_observation)
-                    )
-                )
+                or (monitor_owner is not None and session.monitor_owner is not monitor_owner)
+                or (session.controls_locked and (operation == "read_settings" or monitor_owner is None))
                 or session.state not in {"connected", "busy"}
                 or (session.stream_future and not session.stream_future.done())
             ):
                 return None
+            reserve_control = operation == "acquire" and monitor_owner is None
+            if reserve_control:
+                session.control_pending += 1
             session.pending += 1
             session.background_read = quiet and operation == "read_settings"
             return _accepted_result(
@@ -287,7 +303,8 @@ class SessionManager:
                     operation,
                     argument,
                     quiet=quiet,
-                    scheduled_observation=scheduled_observation,
+                    control_reserved=reserve_control,
+                    scheduled_observation=monitor_owner is not None,
                     submitted_at=time.perf_counter(),
                     before_io=before_io,
                 )
@@ -543,16 +560,6 @@ class SessionManager:
             with self.lock:
                 setattr(session, attribute, None)
 
-    @staticmethod
-    def _controls_instrument(operation: str, argument: Any) -> bool:
-        # Explicit memory reads may stop/run the instrument. Keep their queued
-        # and active lifetime under the same recording guard as parameter writes.
-        return operation in {"apply", "single"} or (
-            operation == "acquire"
-            and isinstance(argument, AcquisitionRequest)
-            and argument.waveform_extent == "memory"
-        )
-
     def submit_single(self, device_id, job, *, before_io=None):
         with self.lock:
             session = self.sessions[device_id]
@@ -601,6 +608,7 @@ class SessionManager:
         argument: Any = None,
         *,
         before_io: Callable[[DeviceSession], None] | None = None,
+        _recording_export: MonitorTask | None = None,
     ) -> Future[Any]:
         with self.lock:
             if self._closing:
@@ -617,21 +625,35 @@ class SessionManager:
                 )
             if session.stream_future and not session.stream_future.done():
                 raise DeviceError("Stop acquisition before submitting another task", "task_busy")
+            # Even a scalar acquisition can arm or reconfigure the instrument. Only the
+            # monitor's own non-initiating, same-stream export may share a recording.
+            shared_export = (
+                operation == "acquire"
+                and _recording_export is not None
+                and _recording_export is session.monitor_owner
+                and _recording_export.recording
+                and session.recording
+                and session.recovery is None
+                and isinstance(argument, AcquisitionRequest)
+                and argument.consistency == "stream"
+                and argument.context_id == _recording_export.acquisition_context_id
+                and not argument.initiate
+                and argument.waveform_extent == "default"
+                and any(
+                    argument == replace(declared, consistency="stream", context_id=argument.context_id)
+                    for declared in _recording_export.requests
+                )
+            )
+            reserve_control = operation in {"apply", "single", "acquire"} and not shared_export
             if (
                 not safe_stop
                 and session.controls_locked
-                and (
-                    self._controls_instrument(operation, argument)
-                    or operation in {"read_settings", "refresh_capabilities", "observe"}
-                )
+                and (reserve_control or operation in {"read_settings", "refresh_capabilities", "observe"})
             ):
+                if session.recording:
+                    raise DeviceError("记录期间参数已锁定，请先停止记录", "task_busy")
                 raise DeviceError("采集中参数已锁定，请先停止采集或记录", "task_busy")
-            if (
-                not safe_stop
-                and session.single_capture
-                and operation != "single"
-                and self._controls_instrument(operation, argument)
-            ):
+            if not safe_stop and session.single_capture and operation != "single" and reserve_control:
                 raise DeviceError("单次采集尚未结束", "task_busy")
             if operation not in {
                 "single",
@@ -646,7 +668,7 @@ class SessionManager:
             }:
                 raise DeviceError("Unknown session operation", "invalid_parameter")
             session.pending += 1
-            if self._controls_instrument(operation, argument):
+            if reserve_control:
                 session.control_pending += 1
             return _accepted_result(
                 session.worker.submit(
@@ -654,14 +676,25 @@ class SessionManager:
                     session,
                     operation,
                     argument,
+                    control_reserved=reserve_control,
                     submitted_at=time.perf_counter(),
                     before_io=before_io,
                 )
             )
 
-    def set_monitoring(self, device_id: str, enabled: bool, recording: bool = False) -> None:
+    def set_monitoring(
+        self, device_id: str, enabled: bool, recording: bool = False, *, owner: MonitorTask | None = None
+    ) -> None:
         with self.lock:
-            session = self.sessions[device_id]
+            session = self.sessions.get(device_id)
+            if session is None:
+                if not enabled:
+                    return
+                raise DeviceError("Session is disconnected", "disconnected")
+            if session.monitor_owner is not None and owner is not session.monitor_owner:
+                if not enabled:
+                    return
+                raise DeviceError("Another monitoring task owns this session", "task_busy")
             if enabled and (
                 self._closing
                 or session.closing
@@ -675,6 +708,7 @@ class SessionManager:
             ):
                 raise DeviceError("Session cannot start monitoring", "task_busy")
             session.monitoring, session.recording = enabled, recording if enabled else False
+            session.monitor_owner = owner if enabled else None
             if not enabled and not session.pending and session.active_task == "monitoring":
                 session.active_task = ""
             if not session.pending and session.state in {"connected", "busy"}:
@@ -844,6 +878,7 @@ class SessionManager:
         operation: str,
         argument: Any,
         *,
+        control_reserved: bool,
         quiet: bool = False,
         scheduled_observation: bool = False,
         submitted_at: float | None = None,
@@ -861,11 +896,18 @@ class SessionManager:
                 # has occurred; leave the session usable and release this reservation.
                 with self.lock:
                     session.pending -= 1
-                    if self._controls_instrument(operation, argument):
+                    if control_reserved:
                         session.control_pending -= 1
                 self.emit("task_rejected", session.device_id, operation=operation)
                 raise
-        return self.operations.execute(session, operation, argument, quiet=quiet, submitted_at=submitted_at)
+        return self.operations.execute(
+            session,
+            operation,
+            argument,
+            control_reserved=control_reserved,
+            quiet=quiet,
+            submitted_at=submitted_at,
+        )
 
     def start_acquisition(
         self,

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from lab_control.application.agents import frame_image, single_frame
+from lab_control.application.agents import artifacts, frame_image, single_frame, task_tracking
 from lab_control.application.agents.policy import AgentPolicy, fail
 from lab_control.domain.instruments import (
     AcquisitionRequest,
@@ -943,6 +943,9 @@ class AgentService:
                     background=True,
                 )
                 ctx["monitor"] = monitoring.tasks[device_id]
+                if recording and ctx["future"] is not None:
+                    # Bind this writer at preparation completion, even between watcher ticks.
+                    ctx["future"].add_done_callback(lambda _future: task_tracking.tracked_recorder(ctx))
 
                 def before_acquire(session, current):
                     from lab_control.instruments.registry import DEVICE_DEFINITIONS
@@ -1068,8 +1071,9 @@ class AgentService:
         self._check_task_view(client, grant_id, task)
         with self.lock:
             ctx = self.active.get(task_id)
-            if ctx and ctx.get("monitor") and ctx["monitor"].recorder:
-                task["recording"] = ctx["monitor"].recorder.snapshot()
+            recorder = task_tracking.tracked_recorder(ctx) if ctx else None
+            if recorder is not None:
+                task["recording"] = recorder.snapshot()
         return task
 
     def list_tasks(self, client, grant_id):
@@ -1126,6 +1130,7 @@ class AgentService:
                 if original:
                     self._stop(original, requested=True)
                     ctx["target"] = task_id
+                    ctx["stop"] = original.get("stop")
                 else:
                     with self.runtime.monitoring.lock:
                         monitor = self.runtime.monitoring.tasks.get(device)
@@ -1163,6 +1168,10 @@ class AgentService:
         monitor = ctx.get("monitor")
         if monitor is not None:
             with self.runtime.monitoring.lock:
+                # A stale user stop addresses the old recording. Grant revocation
+                # still stops the monitor that uses that grant for every read.
+                if requested and task_tracking.recording_replaced(ctx):
+                    return
                 if self.runtime.monitoring.tasks.get(task["device_id"]) is monitor:
                     ctx["stop"] = self.runtime.monitoring.stop(task["device_id"])
         # Single accepted commands are not cancellable; continue tracking completion.
@@ -1170,192 +1179,25 @@ class AgentService:
         self._persist(ctx)
 
     def _persist(self, ctx):
-        ctx["task"]["updated_at"] = utc_now()
-        history = ctx["task"].setdefault("phase_history", [])
-        if not history or history[-1]["state"] != ctx["task"]["state"]:
-            history.append({"state": ctx["task"]["state"], "at": ctx["task"]["updated_at"]})
-        try:
-            self.ledger.update(ctx["task"])
-            return True
-        except Exception as exc:
-            ctx["task"]["persistence_error"] = str(exc)
-            self.repository.audit_sink.try_record(
-                "agent_journal_failed", task_id=ctx["task"]["id"], error=str(exc)
-            )
-            return False
+        return task_tracking.persist(self, ctx)
 
     def _finish(self, ctx, result=None, exc=None):
-        task = ctx["task"]
-        if exc is not None:
-            message = (
-                "单帧文件读写失败，请检查导出目录和可用空间"
-                if isinstance(exc, OSError) and ctx.get("frame_export")
-                else str(exc)
-            )
-            stopped_before_recording = (
-                ctx.get("stop_requested") and getattr(exc, "code", "") == "recording_cancelled"
-            )
-            task.update(state="failed", error=message, code=getattr(exc, "code", "operation_failed"))
-            from lab_control.storage.processing import ProcessingCancelled
-
-            if (
-                stopped_before_recording
-                or isinstance(exc, ProcessingCancelled)
-                or getattr(exc, "code", "") == "cancelled"
-            ):
-                task.update(state="cancelled", code="cancelled")
-            if hasattr(exc, "outcome"):
-                task.update(state="partial", result=jsonable(exc.outcome))
-        else:
-            outcome = getattr(result, "outcome", "success")
-            state = (
-                "completed"
-                if outcome == "success"
-                else "partial"
-                if outcome in {"partial", "uncertain"}
-                else "failed"
-            )
-            task.update(
-                state=state,
-                result=jsonable(result) if result is not None else {},
-                error=getattr(result, "error", ""),
-                code="" if state == "completed" else outcome,
-            )
-            if task["action"] == "process" and isinstance(result, dict) and result.get("complete") is False:
-                task.update(state="partial", code="incomplete_recording")
-        if ctx.get("folder"):
-            try:
-                from lab_control.storage.layout import manifest
-                from lab_control.storage.metric_results import digest
-
-                metadata = manifest(Path(ctx["folder"]))
-                if metadata.get("run_id") and metadata.get("device_id") == task["device_id"]:
-                    task["recording_id"] = digest([task["device_id"], metadata["run_id"]])[:32]
-                self._register_artifacts(task, Path(ctx["folder"]))
-            except Exception as artifact_error:
-                task.update(state="partial", code="artifact_registration_failed", error=str(artifact_error))
-        ctx["terminal"] = True
-        if not self._persist(ctx):
-            return
-        self.repository.audit_sink.try_record("agent_task_finished", task=task)
-        self.active.pop(task["id"], None)
+        task_tracking.finish(self, ctx, result, exc)
 
     def _register_artifacts(self, task, folder):
-        root = folder.resolve()
-        if root.is_file():
-            paths, root = [root], root.parent
-        else:
-            paths = list(root.rglob("*"))
-        for path in paths:
-            resolved = path.resolve()
-            if path.is_file() and resolved.is_relative_to(root) and not path.is_symlink():
-                artifact_id = self.ledger.fingerprint([task["id"], str(resolved)])[:32]
-                self.ledger.save_artifact(
-                    {
-                        "id": artifact_id,
-                        "task_id": task["id"],
-                        "device_id": task["device_id"],
-                        "path": str(resolved),
-                        "root": str(root),
-                        "name": path.relative_to(root).as_posix(),
-                        "size": path.stat().st_size,
-                        "channels": task.get("channels", []),
-                    }
-                )
+        artifacts.register_artifacts(self, task, folder)
 
     def list_artifacts(self, client, grant_id, task_id=""):
-        self.policy.require_grant(client, grant_id)
-        result = []
-        for artifact in self.ledger.artifacts(task_id):
-            try:
-                self._check(
-                    client,
-                    grant_id,
-                    artifact["device_id"],
-                    "results",
-                    channels=tuple(artifact.get("channels", [])),
-                )
-            except DeviceError:
-                continue
-            result.append({k: v for k, v in artifact.items() if k not in {"path", "root"}})
-        return result
+        return artifacts.list_artifacts(self, client, grant_id, task_id)
 
     def get_artifact(self, client, grant_id, artifact_id):
-        value, path = self.artifact_path(client, grant_id, artifact_id)
-        return {
-            "id": value["id"],
-            "name": value["name"],
-            "size": path.stat().st_size,
-            "download_path": f"/artifacts/{artifact_id}?grant_id={grant_id}",
-        }
+        return artifacts.get_artifact(self, client, grant_id, artifact_id)
 
     def artifact_path(self, client, grant_id, artifact_id):
-        value, path = self.ledger.artifact(artifact_id)
-        self._check(
-            client, grant_id, value["device_id"], "results", channels=tuple(value.get("channels", []))
-        )
-        return value, path
+        return artifacts.artifact_path(self, client, grant_id, artifact_id)
 
     def _tick(self):
-        with self.lock:
-            for ctx in list(self.active.values()):
-                task = ctx["task"]
-                try:
-                    if ctx.get("terminal"):
-                        if self._persist(ctx):
-                            self.active.pop(task["id"], None)
-                        continue
-                    if ctx.get("frame_image") and ctx["frame_image"].expired():
-                        self._finish(ctx, exc=frame_image.timeout_error())
-                        continue
-                    try:
-                        self.policy.check(
-                            task["client_id"], task["grant_id"], task["device_id"], task["action"]
-                        )
-                    except DeviceError:
-                        self._stop(ctx)
-                    if ctx.get("target"):
-                        if ctx["target"] not in self.active:
-                            self._finish(
-                                ctx, {"stopped_task": ctx["target"], "output_state": "unchanged_or_unknown"}
-                            )
-                        continue
-                    future = ctx["future"]
-                    monitor = ctx.get("monitor")
-                    if future is not None and future.done():
-                        value = future.result()
-                        ctx["future"] = None
-                        if monitor is None:
-                            self._finish(ctx, value)
-                            continue
-                    if monitor is not None:
-                        recorder = monitor.recorder
-                        if recorder:
-                            ctx["folder"] = str(recorder.folder)
-                            if recorder.binary_done and not ctx.get("binary_saved"):
-                                ctx["binary_saved"] = True
-                                task["state"] = "binary_saved"
-                                self._persist(ctx)
-                                if not self.closing:
-                                    continue
-                        if not monitor.running and not monitor.pending and not monitor.recording_preparation:
-                            if recorder and not recorder.finished.done():
-                                state = "converting" if recorder.binary_done else "stopping"
-                                if task["state"] != state:
-                                    task["state"] = state
-                                    self._persist(ctx)
-                            else:
-                                if recorder:
-                                    recorder.finished.result()
-                                    if recorder.error or recorder.csv_error:
-                                        from lab_control.domain.recording import RecordingError
-
-                                        raise RecordingError(recorder.outcome())
-                                if monitor.error:
-                                    raise DeviceError(monitor.error, "monitor_failed")
-                                self._finish(ctx, recorder.snapshot() if recorder else {"stopped": True})
-                except Exception as exc:
-                    self._finish(ctx, exc=exc)
+        task_tracking.tick(self)
 
     def _watch(self):
         while not self.closing:
@@ -1375,8 +1217,7 @@ class AgentService:
                     task = deepcopy(ctx["task"])
                     if task["state"] not in ACTIVE:
                         continue
-                    monitor = ctx.get("monitor")
-                    recorder = monitor.recorder if monitor else None
+                    recorder = task_tracking.tracked_recorder(ctx)
                     if recorder:
                         task["recorded_frames"] = recorder.snapshot()["committed"]
                     tasks.append(task)

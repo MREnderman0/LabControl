@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -593,6 +593,9 @@ class OpticalPowerMonitoringPage(QWidget):
         return f"slot:general:{slot}" if slot else f"device:{device_id}"
 
     def _selected_channels(self, device_id: str, channels: tuple[int, ...]) -> tuple[int, ...]:
+        task = self.controller.runtime.monitoring.snapshots().get(device_id, {})
+        if task.get("running"):
+            return tuple(channel for channel in channels if channel in task["channels"])
         key = self._channel_key(device_id)
         saved = self.channel_preferences.get(key)
         if isinstance(saved, (list, tuple)):
@@ -600,26 +603,6 @@ class OpticalPowerMonitoringPage(QWidget):
             selected = tuple(channel for channel in channels if channel in saved_set)
             if selected or not saved:
                 return selected
-        task = self.controller.runtime.monitoring.snapshots().get(device_id, {})
-        if task.get("running"):
-            with self.controller.runtime.monitoring.lock:
-                current = self.controller.runtime.monitoring.tasks.get(device_id)
-                requested = (
-                    tuple(
-                        sorted(
-                            {
-                                channel
-                                for request in current.requests
-                                if request.kind == "scalar"
-                                for channel in request.channels
-                            }
-                        )
-                    )
-                    if current
-                    else ()
-                )
-            if requested:
-                return tuple(channel for channel in channels if channel in requested)
         return channels
 
     def _save_channels(self) -> None:
@@ -775,8 +758,7 @@ class OpticalPowerMonitoringPage(QWidget):
         self.refresh()
         QTimer.singleShot(0, self, lambda device_id=device_id: self.refresh_frame(device_id))
 
-    def channels_changed(self) -> None:
-        channels = self.channels()
+    def _show_channels(self, channels: tuple[int, ...]) -> None:
         self.latest_frame = None
         if not self.rolling_power:
             self.plot.reset()
@@ -784,8 +766,12 @@ class OpticalPowerMonitoringPage(QWidget):
         for channel, card in self.cards.items():
             if channel not in channels and isinstance(card, PowerMeterReadoutCard):
                 card.update_measurement(None)
-        self._save_channels()
         self._reflow_readout_cards()
+
+    def channels_changed(self) -> None:
+        channels = self.channels()
+        self._show_channels(channels)
+        self._save_channels()
         if self.transition:
             return
         task = self.controller.runtime.monitoring.snapshots().get(self.device_id, {})
@@ -1011,14 +997,16 @@ class OpticalPowerMonitoringPage(QWidget):
 
     def focus_card(self, spec: dict[str, Any]) -> None:
         self.selector.select(spec["device_id"])
-        channels = set(spec.get("channels", ()))
+        task = self.controller.runtime.monitoring.snapshots().get(self.device_id, {})
+        channels = set(task["channels"] if task.get("running") else spec.get("channels", ()))
         for channel, check in self.channel_checks.items():
-            check.blockSignals(True)
-            check.setChecked(
-                channel in channels or isinstance(self.cards.get(channel), PowerMeterHeroReadout)
-            )
-            check.blockSignals(False)
-        self.channels_changed()
+            with QSignalBlocker(check):
+                check.setChecked(
+                    channel in channels or isinstance(self.cards.get(channel), PowerMeterHeroReadout)
+                )
+        # Navigation reflects the current task. Only user edits replace its pending request.
+        self._show_channels(self.channels())
+        self.refresh()
 
     vertical_below = 900
 

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer
+from contextlib import ExitStack
+
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QButtonGroup,
     QCheckBox,
     QFrame,
@@ -81,11 +84,20 @@ class FrequencyCounterMonitoringPage(QWidget):
 
         self.channel_frame = QFrame()
         self.channel_frame.setObjectName("operationCard")
-        channel_layout = QVBoxLayout(self.channel_frame)
+        # One compact row: what to choose on the left, the channels right after it.
+        self.channel_layout = channel_layout = QHBoxLayout(self.channel_frame)
+        self._channel_arrangement: tuple[QBoxLayout.Direction, int] | None = None
+        self.channel_frame.installEventFilter(self)
+        channel_layout.setContentsMargins(16, 10, 16, 10)
+        channel_layout.setSpacing(20)
         self.channel_title = QLabel("等待通道识别")
+        self.channel_title.setObjectName("mutedText")
+        self.channel_title.setWordWrap(True)
         channel_layout.addWidget(self.channel_title)
         self.channel_grid = QGridLayout()
+        self.channel_grid.setHorizontalSpacing(20)
         channel_layout.addLayout(self.channel_grid)
+        channel_layout.addStretch(1)
         layout.addWidget(self.channel_frame)
 
         self.chart = QFrame()
@@ -193,11 +205,15 @@ class FrequencyCounterMonitoringPage(QWidget):
         saved_set = set(saved) if isinstance(saved, (list, tuple)) else set(channels)
         if single:
             saved_set = set(selected_input(self.controller, self.device_id, channels))
+        task = self.controller.runtime.monitoring.snapshots().get(self.device_id, {})
+        if task.get("running"):
+            saved_set = set(task["channels"])
         missing = saved_set - set(channels)
         if missing:
             self.channel_notice = "已排除当前不可用的通道：" + "、".join(f"CH {ch}" for ch in sorted(missing))
         self._clear_channels()
         self.channel_checks = {}
+        self._channel_arrangement = None
         for index, channel in enumerate(channels):
             check = QCheckBox(f"CH {channel}")
             self.channel_group.addButton(check)
@@ -205,6 +221,35 @@ class FrequencyCounterMonitoringPage(QWidget):
             check.toggled.connect(self.channels_changed)
             self.channel_checks[channel] = check
             self.channel_grid.addWidget(check, index // 8, index % 8)
+        QTimer.singleShot(0, self, self._reflow_channels)
+
+    def _reflow_channels(self) -> None:
+        checks = list(self.channel_checks.values())
+        if not checks:
+            return
+        margins = self.channel_layout.contentsMargins()
+        available = self.channel_frame.width() - margins.left() - margins.right()
+        gap = self.channel_grid.horizontalSpacing()
+        cell = max(check.sizeHint().width() for check in checks)
+        full_columns = min(8, len(checks))
+        grid_width = full_columns * cell + (full_columns - 1) * gap
+        inline_width = available - self.channel_title.sizeHint().width() - self.channel_layout.spacing()
+        inline = inline_width >= grid_width
+        direction = QBoxLayout.Direction.LeftToRight if inline else QBoxLayout.Direction.TopToBottom
+        width = inline_width if inline else available
+        columns = max(1, min(full_columns, (width + gap) // (cell + gap)))
+        arrangement = (direction, columns)
+        if arrangement == self._channel_arrangement:
+            return
+        self._channel_arrangement = arrangement
+        self.channel_layout.setDirection(direction)
+        for index, check in enumerate(checks):
+            self.channel_grid.addWidget(check, index // columns, index % columns)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self.channel_frame and event.type() == QEvent.Type.Resize:
+            self._reflow_channels()
+        return super().eventFilter(watched, event)
 
     def channels_changed(self) -> None:
         channels = self.channels()
@@ -267,9 +312,15 @@ class FrequencyCounterMonitoringPage(QWidget):
 
     def focus_card(self, spec: dict) -> None:
         self.selector.select(spec["device_id"])
-        wanted = set(spec.get("channels", ()))
-        for channel, check in self.channel_checks.items():
-            check.setChecked(channel in wanted)
+        task = self.controller.runtime.monitoring.snapshots().get(self.device_id, {})
+        wanted = set(task["channels"] if task.get("running") else spec.get("channels", ()))
+        # An exclusive group can uncheck a second button when one is selected.
+        with ExitStack() as blockers:
+            for check in self.channel_checks.values():
+                blockers.enter_context(QSignalBlocker(check))
+            for channel, check in self.channel_checks.items():
+                check.setChecked(channel in wanted)
+        self.refresh()
 
     def refresh_frame(self, device_id: str) -> None:
         if device_id != self.device_id or not self.isVisible() or not self.channels():

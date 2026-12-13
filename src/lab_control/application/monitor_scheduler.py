@@ -115,9 +115,12 @@ class MonitorScheduler:
         if task.waiting_for_first_waveform:
             task.waiting_for_first_waveform = False
             task.before_acquire = None
-        good = all(m.quality in {Quality.GOOD, Quality.SIMULATED} for m in batch.measurements)
-        if not good:
-            invalid = [m for m in batch.measurements if m.quality not in {Quality.GOOD, Quality.SIMULATED}]
+        invalid = [
+            m
+            for m in batch.measurements
+            if m.quality not in {Quality.GOOD, Quality.SIMULATED} and not m.channel_overload
+        ]
+        if invalid:
             raise DeviceError(
                 "; ".join(
                     f"CH {m.channel} 输入过载，请调大量程后重新采集"
@@ -271,9 +274,9 @@ class MonitorScheduler:
                     if info["error"]:
                         task.clear_recording_intent()
                         task.recording_notice = info["error"]
-                    if info["paused"]:
+                    if paused := info.get("pause_reason") or info.get("paused"):
                         task.clear_recording_intent()
-                        task.recording_notice = info["paused"]
+                        task.recording_notice = paused
                     if not task.recording and not task.pending_record_session:
                         task.recorder.finish()
                 if task.recovery:
@@ -288,17 +291,7 @@ class MonitorScheduler:
                 # complete. Let finish_batch classify that read before updating
                 # the monitoring flag, or set_monitoring could pause recovery.
                 if state and task.running and not task.pending:
-                    owner.sessions.set_monitoring(
-                        device_id,
-                        True,
-                        bool(
-                            task.recording
-                            or task.recording_preparation
-                            or task.pending_record_session
-                            or task.write_pending
-                            or (task.recorder and not task.recorder.binary_done)
-                        ),
-                    )
+                    owner.sessions.set_monitoring(device_id, True, task.recording_locked, owner=task)
                 if not task.running:
                     continue
                 if (
@@ -356,11 +349,13 @@ class MonitorScheduler:
                     admission["before_io"] = lambda session, check=check, request=request: check(
                         session, request
                     )
-                if request.kind == "status":
-                    # The recorder may sample its own declared status source.
-                    admission["scheduled_observation"] = True
+                # The recorder may sample its own declared acquisitions and status sources.
                 future = owner.sessions.try_submit_idle(
-                    device_id, "observe" if request.kind == "status" else "acquire", request, **admission
+                    device_id,
+                    "observe" if request.kind == "status" else "acquire",
+                    request,
+                    monitor_owner=task,
+                    **admission,
                 )
                 if future is not None:
                     task.index += 1
@@ -392,25 +387,7 @@ class MonitorScheduler:
                     release, task.release_input = task.release_input, None
                     task.input_cleanup = release()
                     task.input_cleanup.add_done_callback(lambda _future: owner.wake.set())
-                if (
-                    not task.running
-                    and not task.pending
-                    and task.input_cleanup is None
-                    and not task.recovery_pending
-                    and not task.write_pending
-                    and task.recording_preparation is None
-                    and (not task.recorder or task.recorder.binary_done)
-                    and device_id not in owner.capture_saves
-                ):
-                    if device_id in snapshots:
-                        owner.sessions.set_monitoring(device_id, False)
-                    task.clear_recording_intent()
-                    if (
-                        task.stop_future
-                        and not task.stop_future.done()
-                        and (not task.recorder or task.recorder.finished.done())
-                    ):
-                        task.stop_future.set_result(None)
+                owner._settle_stopped(device_id, task)
                 if not task.running and task.recorder and not task.pending:
                     task.recorder.finish()
         # Monitoring gets first refusal on idle workers; settings polling never queues behind it.
