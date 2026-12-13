@@ -12,6 +12,8 @@ from uuid import uuid4
 
 from lab_control.domain.instruments import DeviceIdentity, ValidationError, jsonable, readable_serial
 from lab_control.domain.workspace import WORKSPACE_MODES
+from lab_control.storage.batch_manifest import register_member
+from lab_control.storage.provenance import acquisition_build
 
 SaveKind = Literal["single_frame", "continuous"]
 
@@ -128,6 +130,7 @@ class SaveContext:
         self.raw_folder.mkdir(exist_ok=True)
         metadata = {
             "version": 1,
+            "acquisition_build": acquisition_build(),
             "layout_version": self.layout_version,
             "run_id": self.run_id,
             "kind": self.kind,
@@ -147,6 +150,8 @@ class SaveContext:
             metadata["resource"] = self.resource
         with (self.raw_folder / "recording.json").open("x", encoding="utf-8") as stream:
             json.dump(metadata, stream, ensure_ascii=False, indent=2, allow_nan=False)
+        if self.batch:
+            register_member(folder, self.batch.batch_id, self.run_id)
         if self.layout_version == 2:
             from lab_control.storage.analysis import write_description
 

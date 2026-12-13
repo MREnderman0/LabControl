@@ -1,8 +1,16 @@
 """Recording completion evidence independent of workers, sessions and filesystems."""
 
 from dataclasses import dataclass
+from typing import Any, Mapping
 
 from lab_control.domain.instruments import DeviceError
+
+
+def recording_problem(state: Mapping[str, Any]) -> str:
+    """A successful CSV conversion cannot make an interrupted capture complete."""
+    return str(
+        state.get("error") or state.get("csv_error") or state.get("paused") or state.get("pause_reason") or ""
+    )
 
 
 @dataclass(frozen=True)
@@ -17,7 +25,7 @@ class RecordingOutcome:
 
     @property
     def error(self) -> str:
-        return self.binary_error or self.csv_error
+        return self.binary_error or self.csv_error or self.pause_reason
 
 
 class RecordingError(DeviceError):

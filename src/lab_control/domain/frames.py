@@ -89,6 +89,8 @@ def validate_displayed_batch(batch: MeasurementBatch) -> None:
     if not batch.measurements:
         raise DeviceError("尚无有效显示帧", "acquisition_failed")
     for measurement in batch.measurements:
+        if measurement.channel_overload:
+            continue
         values = np.asarray(measurement.values)
         axis = None if measurement.axis is None else np.asarray(measurement.axis)
         if (

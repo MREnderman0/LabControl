@@ -128,6 +128,10 @@ def test_bounded_buffer_preserves_accepted_frames_and_drains_on_pause(tmp_path):
         release.set()
     paths = recording.finish().result(8)
     assert recording.snapshot()["committed"] == recording.snapshot()["converted"] == 2
+    assert recording.snapshot()["recording_status"] == "partial"
+    assert recording.outcome().error == recording.pause_reason
+    summary = json.loads((recording.raw_folder / "summary.json").read_text(encoding="utf-8"))
+    assert summary["recording_status"] == "partial" and summary["paused"]
     assert len(list(read_frames(Path(paths[0])))) == 2
 
 
@@ -193,3 +197,49 @@ def test_failed_binary_close_always_finishes_and_reports_error(tmp_path):
     recording.segments.close = fail
     assert recording.finish().result(3) == []
     assert recording.binary_done and "close failed" in recording.snapshot()["error"]
+
+
+def test_stalled_conversion_releases_slot_keeps_binary_and_can_rebuild(tmp_path, monkeypatch):
+    from lab_control.storage import recording as module
+    from lab_control.storage import recording_workers as workers
+
+    class Stuck:
+        killed = False
+        reaped = False
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout):
+            self.reaped = self.killed and timeout > 0
+
+    child = Stuck()
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(module, "_CSV_SLOTS", slots)
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *args, **kwargs: child)
+    monkeypatch.setattr(workers, "CSV_STALL_SECONDS", 0.05)
+    recording = Recording(tmp_path, "electronic")
+    assert recording.reserve(8192) and recording.submit(immutable_batch(frame()))
+    paths = recording.finish().result(5)
+    assert child.reaped and slots.acquire(blocking=False)
+    assert "超时" in recording.csv_error and len(list(read_frames(Path(paths[0])))) == 1
+    assert recording.snapshot()["recording_status"] == "partial"
+    assert convert_csv(recording.folder)["converted"] == 1
+    summary = json.loads((recording.raw_folder / "summary.json").read_text(encoding="utf-8"))
+    assert summary["recording_status"] == "complete" and not summary["csv_error"]
+
+
+def test_space_warning_is_advisory(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from lab_control.storage import recording_workers as workers
+
+    monkeypatch.setattr(workers.shutil, "disk_usage", lambda path: SimpleNamespace(free=128))
+    recording = Recording(tmp_path, "electronic")
+    assert recording.reserve(8192) and recording.submit(immutable_batch(frame()))
+    recording.finish().result(8)
+    assert recording.snapshot()["capacity_warning"] and recording.snapshot()["disk_free_bytes"] == 128
+    assert recording.snapshot()["recording_status"] == "complete"

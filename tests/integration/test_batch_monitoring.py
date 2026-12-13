@@ -84,7 +84,9 @@ def test_one_click_groups_meters_and_other_types_and_restart_creates_new_batch(o
         batch_folder = parents.pop()
         folders.append(batch_folder)
         assert batch_folder.parent == runtime.repository.data_root / "批量采集" / "2026-10-26"
-        assert len(list(batch_folder.iterdir())) == 4
+        assert len([p for p in batch_folder.iterdir() if p.is_dir()]) == 4
+        manifest = json.loads((batch_folder / "batch.json").read_text(encoding="utf-8"))
+        assert manifest["members"] == {r.folder.name: metadata(r)["run_id"] for r in recorders}
         manifests = [metadata(recorder) for recorder in recorders]
         assert len({item["batch_id"] for item in manifests}) == 1
         assert all(

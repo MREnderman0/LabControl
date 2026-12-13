@@ -323,7 +323,8 @@ class Repository:
                     np.asarray(measurement.axis) if measurement.axis is not None else np.arange(values.size)
                 )
                 sample_timing = timing_columns(batch.timing, measurement.metadata, batch.time_basis)
-                for x, y in zip(axis, values, strict=True):
+                points = zip(axis, values, strict=True)
+                for x, y in [(None, None)] if measurement.channel_overload else points:
                     writer.writerow(
                         [
                             batch.timestamp,
@@ -333,8 +334,8 @@ class Repository:
                             measurement.quality,
                             x,
                             measurement.axis_unit,
-                            np.real(y),
-                            np.imag(y),
+                            np.real(y) if y is not None else None,
+                            np.imag(y) if y is not None else None,
                             *sample_timing,
                         ]
                     )

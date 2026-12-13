@@ -3,7 +3,7 @@
 import math
 import re
 
-from lab_control.domain.instruments import DeviceError, Measurement, utc_now
+from lab_control.domain.instruments import DeviceError, Measurement, Quality, utc_now
 
 # Unit tags are part of the reading itself (2701 User's Manual, Fig. 14-1).
 UNITS = {
@@ -39,7 +39,9 @@ def channel_list(text: str) -> tuple[int, ...]:
     return tuple(channels)
 
 
-def tagged_reading(raw: str, channel: int, function: str) -> Measurement:
+def tagged_reading(
+    raw: str, channel: int, function: str, *, temperature_unit: str | None = None
+) -> Measurement:
     match = re.fullmatch(
         r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?)[ \t]*([A-Z][A-Z0-9]*)?,\s*\+?(\d{3})(?:INTCHAN|CHAN)?",
         raw.strip().upper(),
@@ -47,15 +49,30 @@ def tagged_reading(raw: str, channel: int, function: str) -> Measurement:
     if not match or int(match[3]) != channel:
         raise DeviceError(f"Invalid or misrouted reading for {channel}: {raw!r}", "readback_mismatch")
     value = float(match[1])
-    if not math.isfinite(value) or abs(value) >= 9e36:
-        raise DeviceError(f"Channel {channel} overload", "overload")
-    spec = UNITS.get(match[2])
+    if not math.isfinite(value):
+        raise DeviceError(f"Invalid numeric reading for {channel}: {raw!r}", "parse_error")
+    overload = abs(value) >= 9e36
+    tag = match[2]
+    if overload and tag is None:
+        # The overflow sentinel can omit UNIT. Use the configured function and temperature unit.
+        tag = (
+            temperature_unit
+            if function == "TEMP"
+            else next((name for name, spec in UNITS.items() if spec[2] == function), None)
+        )
+    spec = UNITS.get(tag)
     if not spec or function != spec[2]:
         raise DeviceError(f"Channel {channel}: {match[2]} does not match {function}", "readback_mismatch")
     return Measurement(
         spec[0],
         spec[1],
-        (value,),
+        () if overload else (value,),
         channel,
-        metadata={"function": function, "instrument_unit": match[2], "received_at": utc_now()},
+        quality=Quality.OVERLOAD if overload else Quality.GOOD,
+        metadata={
+            "function": function,
+            "instrument_unit": tag,
+            "received_at": utc_now(),
+            **({"display_value": ""} if overload else {}),
+        },
     )

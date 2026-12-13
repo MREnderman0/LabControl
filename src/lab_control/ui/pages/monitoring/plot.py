@@ -149,6 +149,12 @@ class LivePlot(QWidget):
             key = (measurement.channel, measurement.quantity)
             if not values.size:
                 text = measurement.metadata.get("display_value")
+                if measurement.channel_overload:
+                    text = "过载"
+                    now = datetime.fromisoformat(frame.batch.timestamp).timestamp()
+                    self.history[key].append((now, np.nan))
+                    while self.history[key] and now - self.history[key][0][0] > 600:
+                        self.history[key].popleft()
                 readings[key] = ("未知" if text is None else str(text), measurement.unit)
                 continue
             unit = measurement.unit

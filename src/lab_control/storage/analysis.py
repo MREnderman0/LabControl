@@ -24,6 +24,7 @@ from typing import Any, Iterator
 
 import numpy as np
 
+from lab_control.domain.recording import recording_problem
 from lab_control.storage.layout import atomic_json, atomic_text, manifest, raw_folder
 
 MAX_ROWS = 1_000_000
@@ -97,7 +98,7 @@ def _line(values: list[Any]) -> bytes:
 
 def _quality(frame: dict[str, Any]) -> str:
     qualities = {s.get("quality", "unknown") for s in frame["measurements"]}
-    labels = {"good": "正常", "simulated": "模拟", "unknown": "未知"}
+    labels = {"good": "正常", "simulated": "模拟", "unknown": "未知", "overload": "过载"}
     if len(qualities) == 1:
         quality = next(iter(qualities))
         return labels.get(quality, quality)
@@ -400,6 +401,8 @@ class AnalysisWriter:
             self.state["files"][index_name]["rows"] += 1
 
     def append(self, frame: dict[str, Any]) -> None:
+        if frame.get("sequence", 1) != self.state["sequence"] + 1:
+            raise ValueError("原始帧编号缺失、重复或乱序")
         header, schema, array, rows = _table(frame, self.zone, _recording_slot(self.metadata))
         indexed = array and self.metadata.get("kind") != "single_frame"
         # Spill the serialized frame to disk: exact byte limits without a giant
@@ -493,6 +496,10 @@ def write_description(folder: Path, status: str, *, error: str = "") -> None:
         f"原始末帧时间：{state.get('last_timestamp', '未知')}",
     ]
     summary = _read_json(raw_folder(folder) / "summary.json", {})
+    if build := metadata.get("acquisition_build"):
+        lines.append(
+            f"采集软件：LabControl {build.get('software_version', '未知')} · 源码 SHA256 {build.get('source_sha256') or '未记录'}"
+        )
     if metadata.get("batch_id"):
         lines.append(f"采集批次：{metadata['batch_id']}（同次启动的设备共享批次目录）")
     if summary:
@@ -584,6 +591,12 @@ def convert_analysis(
     folder: Path, *, source: Path | None = None, max_rows: int = MAX_ROWS, max_bytes: int = MAX_BYTES
 ) -> dict[str, Any]:
     from lab_control.storage.recording import read_frames
+    from lab_control.storage.recording_source import (
+        iter_source_frames,
+        offline_device,
+        segment_paths,
+        source_warning,
+    )
 
     started = time.perf_counter()
     raw = raw_folder(source or folder)
@@ -591,24 +604,35 @@ def convert_analysis(
     with _export_lock(raw_folder(folder)):
         writer = AnalysisWriter(folder, metadata, max_rows=max_rows, max_bytes=max_bytes)
         maximum_lag = 0.0
-        paths = sorted(raw.glob("segment-*.sqlite3"))
+        paths = segment_paths(raw)
+        original = offline_device(source, manifest(source)) if source else None
         if paths:
-            for path in paths:
-                for frame in read_frames(path, writer.state["sequence"]):
-                    if frame["configuration"].get("paired_curves"):
-                        from lab_control.instruments.registry import DEVICE_DEFINITIONS
 
-                        definition = DEVICE_DEFINITIONS.get(metadata.get("adapter_id", ""))
-                        if definition and definition.export_recorded_frame:
-                            definition.export_recorded_frame(folder, frame)
-                        else:
-                            raise ValueError("采集记录指定的曲线导出器不可用")
-                    writer.append(frame)
-                    try:
-                        stamp = datetime.fromisoformat(frame["timestamp"])
-                        maximum_lag = max(maximum_lag, (datetime.now(UTC) - stamp).total_seconds())
-                    except (ValueError, TypeError):
-                        pass
+            def pending_frames():
+                if original is not None:
+                    for frame in iter_source_frames(original):
+                        if frame["sequence"] > writer.state["sequence"]:
+                            yield frame
+                else:
+                    # The live converter follows WAL commits and resumes at the checkpoint.
+                    for path in paths:
+                        yield from read_frames(path, writer.state["sequence"])
+
+            for frame in pending_frames():
+                if frame["configuration"].get("paired_curves"):
+                    from lab_control.instruments.registry import DEVICE_DEFINITIONS
+
+                    definition = DEVICE_DEFINITIONS.get(metadata.get("adapter_id", ""))
+                    if definition and definition.export_recorded_frame:
+                        definition.export_recorded_frame(folder, frame)
+                    else:
+                        raise ValueError("采集记录指定的曲线导出器不可用")
+                writer.append(frame)
+                try:
+                    stamp = datetime.fromisoformat(frame["timestamp"])
+                    maximum_lag = max(maximum_lag, (datetime.now(UTC) - stamp).total_seconds())
+                except (ValueError, TypeError):
+                    pass
         elif (raw / "snapshot.json").exists() or (raw / "samples.npz").exists():
             if not writer.state["frames"]:
                 writer.append(_snapshot(raw))
@@ -622,7 +646,9 @@ def convert_analysis(
         summary = _read_json(summary_path, {})
         complete = source is not None or metadata.get("kind") == "single_frame"
         if summary.get("binary_done"):
-            complete = writer.state["frames"] >= summary.get("committed", 0)
+            if writer.state["frames"] != summary.get("committed", 0):
+                raise ValueError("原始帧数与记录摘要不一致")
+            complete = True
             summary.update(
                 converted=writer.state["frames"],
                 csv_error="",
@@ -630,11 +656,17 @@ def convert_analysis(
                 csv_lag_seconds=maximum_lag,
                 analysis_state="complete" if complete else "generating",
             )
+            summary["recording_status"] = "partial" if recording_problem(summary) else "complete"
             atomic_json(summary_path, summary)
+        problem = source_warning(original, rebuilt_csv=True) if original else recording_problem(summary)
         write_description(
             folder,
-            "原始数据已保存；分析 CSV 已完成" if complete else "原始数据已保存；分析 CSV 生成中",
-            error=summary.get("error", ""),
+            "原始记录不完整或未核实，已导出可用数据"
+            if problem
+            else "原始数据已保存；分析 CSV 已完成"
+            if complete
+            else "原始数据已保存；分析 CSV 生成中",
+            error=problem,
         )
         return result
 
@@ -650,6 +682,9 @@ def export_analysis(source: Path, destination: Path) -> Path:
     ):
         raise ValueError("Choose an existing source and a separate new destination directory")
     metadata = manifest(source)
+    from lab_control.storage.recording_source import offline_device
+
+    offline_device(source, metadata)
     raw = raw_folder(source)
     if not list(raw.glob("segment-*.sqlite3")) and metadata.get("kind") == "continuous":
         if _read_json(raw / "summary.json", {}).get("committed", 0):
@@ -668,11 +703,11 @@ def export_analysis(source: Path, destination: Path) -> Path:
             **metadata,
             "layout_version": 2,
             "source": str(source),
+            "derived": "analysis",
         },
     )
     try:
         convert_analysis(destination, source=source)
-        write_description(destination, "分析 CSV 已完成")
     except Exception as exc:
         write_description(destination, "分析 CSV 生成失败", error=str(exc))
         raise

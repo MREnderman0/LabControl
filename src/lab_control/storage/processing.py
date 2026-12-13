@@ -9,24 +9,26 @@ import os
 import shutil
 import sqlite3
 import threading
-from contextlib import closing, contextmanager
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory, mkdtemp
-from typing import Any, Callable, Iterator
+from tempfile import mkdtemp
+from typing import Any, Callable
 from uuid import uuid4
 
 import numpy as np
 
 from lab_control import __version__
-from lab_control.domain.instruments import jsonable
+from lab_control.domain.instruments import is_channel_overload, jsonable
 from lab_control.domain.processing import RecordedDevice
-from lab_control.storage.analysis import _snapshot, _table, _text, _zone
-from lab_control.storage.layout import atomic_json, raw_folder
+from lab_control.storage.analysis import _table, _text, _zone
+from lab_control.storage.layout import atomic_json
 from lab_control.storage.paths import filename_part
 from lab_control.storage.processing_paths import filesystem_path, public_path, readonly_uri
-from lab_control.storage.recording import read_frames
 from lab_control.storage.recording_catalog import PROCESSING_FOLDER, linked, read_json
+from lab_control.storage.recording_source import iter_source_frames as iter_source_frames
+from lab_control.storage.recording_source import source_paths as source_paths
+from lab_control.storage.recording_source import source_warning
 
 PROCESSING_VERSION = 3
 
@@ -38,25 +40,6 @@ class ProcessingCancelled(Exception):
 def check_cancel(cancel: threading.Event) -> None:
     if cancel.is_set():
         raise ProcessingCancelled("处理已取消；原始数据和此前完整结果均保留")
-
-
-def source_paths(device: RecordedDevice) -> tuple[Path, ...]:
-    raw = raw_folder(device.folder)
-    if any(raw.glob("segment-*.sqlite3-wal")) and not device.summary.get("binary_done"):
-        raise ValueError("原始数据库仍有活动写入，请待收尾后重试")
-    files = [raw / "recording.json", raw / "summary.json", raw / "acquisition-events.jsonl"]
-    segments = sorted(raw.glob("segment-*.sqlite3"))
-    if segments:
-        expected = [f"segment-{i:05d}.sqlite3" for i in range(1, len(segments) + 1)]
-        if [p.name for p in segments] != expected:
-            raise ValueError("原始数据片段缺失或编号不连续")
-        files += segments
-        files += [Path(str(segment) + "-wal") for segment in segments]
-    else:
-        files += [raw / "snapshot.json", raw / "samples.npz"]
-        if device.metadata.get("kind") == "continuous" and device.summary.get("committed", 0):
-            raise ValueError("原始数据片段缺失")
-    return tuple(path for path in files if path.is_file())
 
 
 def fingerprints(device: RecordedDevice, cancel: threading.Event) -> list[dict[str, Any]]:
@@ -82,53 +65,6 @@ def fingerprints(device: RecordedDevice, cancel: threading.Event) -> list[dict[s
             }
         )
     return result
-
-
-@contextmanager
-def source_segment(path: Path):
-    """Read a finalized WAL on a private copy; SQLite never writes source sidecars."""
-    wal = Path(str(path) + "-wal")
-    if not wal.exists():
-        yield path
-        return
-    with TemporaryDirectory(prefix="lab-history-") as temporary:
-        target = Path(temporary) / path.name
-        shutil.copyfile(path, target)
-        shutil.copyfile(wal, Path(str(target) + "-wal"))
-        # Checkpoint only this disposable copy. Both count and frame reads then
-        # see the same complete snapshot, including committed WAL transactions.
-        with closing(sqlite3.connect(target)) as db:
-            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        yield target
-
-
-def iter_source_frames(device: RecordedDevice) -> Iterator[dict[str, Any]]:
-    raw = raw_folder(device.folder)
-    paths = sorted(raw.glob("segment-*.sqlite3"))
-    total = previous = 0
-    if paths:
-        for path in paths:
-            with source_segment(path) as snapshot:
-                with closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-                    expected = db.execute("SELECT count(*) FROM frames").fetchone()[0]
-                count = 0
-                for frame in read_frames(snapshot):
-                    sequence = frame["sequence"]
-                    if sequence != previous + 1:
-                        raise ValueError("原始帧编号缺失、重复或乱序")
-                    count += 1
-                    total += 1
-                    previous = sequence
-                    yield frame
-                if count != expected:
-                    raise ValueError("原始帧配置缺失，不能完整解析")
-        committed = device.summary.get("committed")
-        if committed is not None and total != committed:
-            raise ValueError(f"原始帧数与记录摘要不一致：{total} / {committed}")
-    elif (raw / "snapshot.json").is_file() or (raw / "samples.npz").is_file():
-        yield _snapshot(raw)
-    elif device.metadata.get("kind") != "continuous" or device.summary.get("committed") != 0:
-        raise ValueError("原始数据缺失；无法确认这是空记录")
 
 
 def result_home(entry_folder: Path, device: RecordedDevice) -> Path:
@@ -257,6 +193,8 @@ class ProcessedWriter:
         for sample in samples:
             values = np.asarray(sample["values"])
             axis = sample.get("axis")
+            if is_channel_overload(sample.get("quality"), values, axis, sample.get("metadata", {})):
+                continue
             if (
                 not values.size
                 or (values.dtype.kind not in "fiu" and not (axis is not None and values.dtype.kind == "c"))
@@ -335,7 +273,7 @@ class ProcessedWriter:
             )
             series = hashlib.sha256(signature.encode("utf-8")).hexdigest()[:20]
             self.db.execute("INSERT OR IGNORE INTO series VALUES (?,?)", (series, _json(description)))
-            if kind == "scalar":
+            if kind == "scalar" and data.size:
                 self.db.execute(
                     "INSERT INTO scalar VALUES (?,?,?,?)", (seq, series, float(data.item()), setting_id)
                 )
@@ -418,6 +356,8 @@ def process_device(
         saved = read_json(previous / "result.json", {})
         if (
             saved.get("version") == PROCESSING_VERSION
+            and saved.get("source_validation") == 1
+            and saved.get("warning") == source_warning(device)
             and saved.get("inputs") == source
             and reusable_result(previous, saved)
         ):
@@ -466,7 +406,8 @@ def process_device(
             "recording": device.metadata,
             "power_units": profile.power_units,
             **stats,
-            "warning": device.summary.get("error") or device.summary.get("paused") or "",
+            "source_validation": 1,
+            "warning": source_warning(device),
         }
         from lab_control.storage.temperature_statistics import temperature_statistics
 

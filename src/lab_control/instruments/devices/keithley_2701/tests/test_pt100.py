@@ -14,6 +14,8 @@ from .test_acquisition import REQUEST, Meter
 
 
 class Thermometer(Meter):
+    reply_channel = 201
+
     def __init__(self):
         super().__init__()
         self.settings = {"FUNC": '"VOLT:DC"', "TEMP:TRAN": "TC", "TEMP:FRTD:TYPE": "PT385", "UNIT:TEMP": "F"}
@@ -35,7 +37,7 @@ class Thermometer(Meter):
             return self.settings[cmd[:-1]].encode()
         if cmd == "DATA:FRESH?":
             ch = channel_list(self.state["system_channel"])[0]
-            if self.reply and ch == 201:
+            if self.reply and ch == self.reply_channel:
                 return self.reply
             return f"+6.18626328E+01 C,{ch}INTCHAN".encode()
         return super().query(cmd)
@@ -67,19 +69,18 @@ def test_four_wire_celsius_preserves_input_setup_and_scan_list(bound):
     assert (meter.state, meter.settings) == before
 
 
-@pytest.mark.parametrize("failure", ["pair", "overload", "fahrenheit", "misroute"])
+@pytest.mark.parametrize("failure", ["pair", "fahrenheit", "misroute"])
 def test_invalid_temperature_frame_restores_all_settings(bound, failure):
     adapter, meter = bound
     before = dict(meter.state), dict(meter.settings)
     meter.wrong_pair = failure == "pair"
     meter.reply = {
-        "overload": b"+9.9E37,201INTCHAN",
         "fahrenheit": b"70 F,201INTCHAN",
         "misroute": b"30 C,101INTCHAN",
     }.get(failure)
     with pytest.raises(DeviceError) as exc:
         adapter.acquire(REQUEST)
-    assert exc.value.code == ("overload" if failure == "overload" else "readback_mismatch")
+    assert exc.value.code == "readback_mismatch"
     assert (meter.state, meter.settings) == before
 
 
@@ -91,6 +92,19 @@ def test_changed_card_and_unbound_channels_cannot_route(bound):
     with pytest.raises(DeviceError):
         adapter.acquire(REQUEST)
     assert meter.writes == []
+
+
+def test_only_selected_probe_overloaded_still_restores_meter(bound):
+    adapter, meter = bound
+    before = dict(meter.state), dict(meter.settings)
+    meter.reply = b"+9.9E37,201INTCHAN"
+    (reading,) = adapter.acquire(replace(REQUEST, channels=(201,))).measurements
+    assert reading.channel_overload and reading.values == ()
+    assert (meter.state, meter.settings) == before
+    meter.fail_restore = True
+    with pytest.raises(DeviceError) as exc:
+        adapter.acquire(replace(REQUEST, channels=(201,)))
+    assert exc.value.code == "restoration_failed"
 
 
 def test_occupied_relays_pause_monitoring_and_retry_uses_same_session(tmp_path, qtbot):

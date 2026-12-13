@@ -99,7 +99,8 @@ def test_dynamic_scan_and_complete_tagged_frame(meter):
     "failure",
     [
         b"0VDC,101INTCHAN",
-        b"9.9E37VDC,201INTCHAN",
+        b"9.9E37VDC,101INTCHAN",
+        b"9.9E37C,201INTCHAN",
         b"3C,201INTCHAN",
         b"0VDC",
         DeviceError("timeout", "timeout"),

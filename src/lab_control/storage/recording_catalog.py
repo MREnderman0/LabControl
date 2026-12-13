@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from lab_control.domain.processing import RecordedDevice, RecordingEntry
+from lab_control.storage.batch_manifest import BATCH_FILE, load_batch
 from lab_control.storage.layout import manifest, raw_folder
 from lab_control.storage.repository import Repository
 
@@ -65,6 +66,93 @@ def read_device(folder: Path) -> RecordedDevice:
         return RecordedDevice(folder, {}, {}, f"记录无法读取：{exc}")
 
 
+def _derived(device: RecordedDevice) -> bool:
+    # Prior offline exports also carried a source path, but no explicit derived tag.
+    return bool(device.metadata.get("derived") or device.metadata.get("source"))
+
+
+def _batch_members(folder: Path, batch_id: str) -> list[RecordedDevice]:
+    try:
+        manifest_doc = load_batch(folder)
+    except (OSError, ValueError):
+        return []
+    if manifest_doc and manifest_doc["batch_id"] != batch_id:
+        return []
+    members = []
+    for child in folder.iterdir():
+        if child.name in {PROCESSING_FOLDER, ".processing-cache", BATCH_FILE} or linked(child):
+            continue
+        if not child.is_dir() or (manifest_doc and child.name not in manifest_doc["members"]):
+            continue
+        if not any(
+            (raw_folder(child) / name).is_file()
+            for name in ("recording.json", "snapshot.json", "samples.npz")
+        ):
+            continue
+        device = read_device(child)
+        if _derived(device):
+            continue
+        if device.error and manifest_doc:
+            members.append(device)
+        elif device.metadata.get("scope") == "batch" and device.metadata.get("batch_id") == batch_id:
+            members.append(device)
+    if not manifest_doc and len(members) < 2 and not folder.name.endswith(f"_batch_{batch_id}"):
+        # A single unmarked legacy child may have been copied to an unrelated folder.
+        return []
+    return members
+
+
+def validate_operation_scope(entry: RecordingEntry) -> None:
+    """Re-check identities and the exact batch membership immediately before file operations."""
+    folder = entry.folder
+    if folder.parent == folder or linked(folder) or not entry.devices:
+        raise ValueError("采集目录范围无效")
+    for original in entry.devices:
+        device = read_device(original.folder)
+        if (
+            device.error
+            or _derived(device)
+            or device.metadata != original.metadata
+            or not device.metadata.get("identity")
+            and not device.metadata.get("run_id")
+        ):
+            raise ValueError("记录身份缺失或已变化，请刷新后核对")
+    if entry.scope == "single_device":
+        if len(entry.devices) != 1 or entry.devices[0].folder != folder:
+            raise ValueError("单设备目录范围不一致")
+        metadata = entry.devices[0].metadata
+        if metadata.get("scope") == "batch" and (
+            (folder.parent / BATCH_FILE).exists()
+            or folder.parent.name.endswith(f"_batch_{metadata.get('batch_id')}")
+        ):
+            raise ValueError("无法确认完整批次，已阻止单独操作批次成员")
+        return
+    batch = load_batch(folder)
+    batch_id = entry.devices[0].metadata.get("batch_id")
+    if not batch_id or any(
+        d.folder.parent != folder
+        or d.metadata.get("batch_id") != batch_id
+        or d.metadata.get("scope") != "batch"
+        for d in entry.devices
+    ):
+        raise ValueError("批次标识不一致")
+    members = {d.folder.name: d.metadata.get("run_id") for d in entry.devices}
+    if batch and (batch["batch_id"] != batch_id or batch["members"] != members):
+        raise ValueError("批次成员与清单不一致，请核对原始目录")
+    if not batch and not folder.name.endswith(f"_batch_{batch_id}"):
+        raise ValueError("旧批次缺少可核对的根目录标识，请单独备份原始数据")
+    for child in folder.iterdir():
+        if child.name == BATCH_FILE and batch:
+            continue
+        if (
+            not linked(child)
+            and child.is_dir()
+            and child.name in {*members, PROCESSING_FOLDER, ".processing-cache"}
+        ):
+            continue
+        raise ValueError("批次目录包含其他文件或设备，已停止整批文件操作")
+
+
 def scan_recordings(roots: tuple[Path, ...]) -> tuple[RecordingEntry, ...]:
     devices: dict[Path, RecordedDevice] = {}
     for root in roots:
@@ -84,26 +172,25 @@ def scan_recordings(roots: tuple[Path, ...]) -> tuple[RecordingEntry, ...]:
             ]
             if any(name in files for name in ("recording.json", "snapshot.json", "samples.npz")):
                 capture = folder.parent if folder.name == "_raw" else folder
-                devices.setdefault(capture, read_device(capture))
+                device = read_device(capture)
+                if not _derived(device):
+                    devices.setdefault(capture, device)
                 children.clear()
-    batch_parents = {
-        device.folder.parent
-        for device in devices.values()
-        if device.metadata.get("scope") == "batch" and device.metadata.get("batch_id")
-    }
-    # Selecting a batch's child directory must still manage the entire batch.
-    # A damaged sibling stays visible with an explicit error in that batch.
-    for batch_parent in batch_parents:
-        for child in batch_parent.iterdir():
-            if child.is_dir() and not linked(child) and child.name != PROCESSING_FOLDER:
-                if any(
-                    (raw_folder(child) / name).is_file()
-                    for name in ("recording.json", "snapshot.json", "samples.npz")
-                ):
-                    devices.setdefault(child, read_device(child))
+    batches: dict[Path, set[str]] = {}
+    for device in devices.values():
+        batch_id = device.metadata.get("batch_id")
+        if device.metadata.get("scope") == "batch" and isinstance(batch_id, str) and batch_id:
+            batches.setdefault(device.folder.parent, set()).add(batch_id)
+    grouped_members = set()
+    for batch_folder, ids in batches.items():
+        if len(ids) != 1:
+            continue
+        for member in _batch_members(batch_folder, next(iter(ids))):
+            devices.setdefault(member.folder, member)
+            grouped_members.add(member.folder)
     grouped: dict[Path, list[RecordedDevice]] = {}
     for device in devices.values():
-        batch = device.folder.parent in batch_parents
+        batch = device.folder in grouped_members
         folder = device.folder.parent if batch else device.folder
         grouped.setdefault(folder, []).append(device)
     entries = []

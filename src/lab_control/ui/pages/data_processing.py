@@ -422,12 +422,19 @@ class DataProcessingPage(QWidget):
             self.message.setText(str(exc))
 
     def move_entry(self, entry: RecordingEntry) -> None:
-        destination = QFileDialog.getExistingDirectory(self, "移动整个采集文件夹到…")
+        destination = QFileDialog.getExistingDirectory(
+            self, f"移动整次采集（{len(entry.devices)} 台设备） {entry.folder} 到…"
+        )
         if destination:
             self._run(lambda: self.service.move(entry, Path(destination)))
 
     def rename(self, entry: RecordingEntry) -> None:
-        name, accepted = QInputDialog.getText(self, "重命名采集文件夹", "文件夹名称", text=entry.name)
+        name, accepted = QInputDialog.getText(
+            self,
+            "重命名采集文件夹",
+            f"{entry.folder}\n共 {len(entry.devices)} 台设备，输入新名称",
+            text=entry.name,
+        )
         if accepted:
             self._run(lambda: self.service.rename(entry, name))
 
@@ -435,7 +442,7 @@ class DataProcessingPage(QWidget):
         answer = QMessageBox.question(
             self,
             "移入回收站",
-            f"将“{entry.name}”及其中所有原始数据和处理结果移入系统回收站？",
+            f"将整个目录移入系统回收站？\n{entry.folder}\n包含 {len(entry.devices)} 台设备的原始数据、处理结果和目录内其他文件。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )

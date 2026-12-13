@@ -57,7 +57,7 @@ class ScanTrendPlot(OpticalPowerPlot):
             or len(wanted) != len(channels)
             or {m.channel for m in wanted} != set(channels)
             or len(kinds) != 1
-            or any(_scalar(m.values) is None for m in wanted)
+            or any(not m.channel_overload and _scalar(m.values) is None for m in wanted)
         ):
             return False
         try:
@@ -129,6 +129,9 @@ class ScanReadoutCard(PowerMeterReadoutCard):
             self.display_unit = measurement.unit
         super().update_measurement(measurement, timestamp)
         self.value.setText(self.value.full_text.removesuffix(f" {self.display_unit}"))
+        if measurement and measurement.channel_overload:
+            self.value.setText("过载")
+            self.setToolTip(f"CH {self.channel} 过载，本轮无有效读数")
         self.unit.setText(self.display_unit)
         self.value.setAccessibleName(f"CH {self.channel} · {self.value.text()} {self.display_unit}")
         if measurement and measurement.quantity == "temperature":

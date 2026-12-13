@@ -63,11 +63,11 @@ class TemperatureWindow:
             return False
         values = []
         for m in measurements:
-            if (
-                m.quantity != "temperature"
-                or m.unit not in {"°C", "°F", "K"}
-                or m.quality not in {Quality.GOOD, Quality.SIMULATED}
-            ):
+            if m.quantity != "temperature" or m.unit not in {"°C", "°F", "K"}:
+                return False
+            if m.channel_overload:
+                continue
+            if m.quality not in {Quality.GOOD, Quality.SIMULATED}:
                 return False
             array = np.asarray(m.values)
             if array.size != 1 or array.dtype.kind not in "iuf":
@@ -75,8 +75,8 @@ class TemperatureWindow:
             value = float(array.reshape(-1)[0])
             if not math.isfinite(value):
                 return False
-            values.append(value)
-        for m, value in zip(measurements, values, strict=True):
+            values.append((m, value))
+        for m, value in values:
             history = self.channels.get(m.channel)
             if history is None or history.unit != m.unit:
                 history = self.channels[m.channel] = _Channel(m.unit)

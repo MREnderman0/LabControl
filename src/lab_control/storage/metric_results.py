@@ -170,7 +170,9 @@ class MetricStore:
             or (device.metadata["kind"] == "continuous" and not summary.get("binary_done"))
         ):
             raise DeviceError("记录尚未完成保存及转换", "recording_busy")
-        return not any(summary.get(k) for k in ("error", "csv_error", "pause_reason", "paused"))
+        from lab_control.domain.recording import recording_problem
+
+        return not recording_problem(summary)
 
     @staticmethod
     def fingerprint(record: MetricRecord, cancel: threading.Event) -> str:

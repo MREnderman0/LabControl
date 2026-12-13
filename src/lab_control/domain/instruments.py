@@ -333,6 +333,20 @@ class Measurement:
     quality: Quality = Quality.GOOD
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def channel_overload(self) -> bool:
+        return is_channel_overload(self.quality, self.values, self.axis, self.metadata)
+
+
+def is_channel_overload(quality, values, axis, metadata) -> bool:
+    """An identified scalar channel supplied a status in place of its numeric reading."""
+    return (
+        quality == Quality.OVERLOAD
+        and axis is None
+        and "display_value" in metadata
+        and np.shape(values) == (0,)
+    )
+
 
 @dataclass(frozen=True)
 class MeasurementBatch:

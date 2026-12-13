@@ -14,10 +14,18 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from lab_control.domain.processing import RecordingEntry
+from lab_control.storage.batch_manifest import preserve_batch_identity
 from lab_control.storage.layout import atomic_json, raw_folder
 from lab_control.storage.processing import ProcessingCancelled, image_home, process_device
 from lab_control.storage.processing_paths import filesystem_path
-from lab_control.storage.recording_catalog import RecordingCatalog, linked, read_device, read_json
+from lab_control.storage.recording_catalog import (
+    RecordingCatalog,
+    linked,
+    read_device,
+    read_json,
+    validate_operation_scope,
+)
+from lab_control.storage.recording_workers import conversion_cleanup_pending
 from lab_control.storage.repository import Repository
 
 
@@ -47,6 +55,8 @@ class ProcessingService:
         if self.active(entry.folder):
             raise ValueError("此记录正在采集、收尾或转换，请等待完成")
         for device in entry.devices:
+            if conversion_cleanup_pending(device.folder):
+                raise ValueError("CSV 转换进程仍在退出，暂时不能操作记录")
             raw = raw_folder(device.folder)
             try:
                 state = read_json(raw / "summary.json", {})
@@ -121,7 +131,7 @@ class ProcessingService:
 
     def process(self, entry: RecordingEntry) -> Future:
         from lab_control.application.processing_figures import generate_pngs, publish_pngs
-        from lab_control.ui.widgets.publication_figure import prepare_publication_font
+        from lab_control.rendering.publication_figure import prepare_publication_font
 
         # Resolve the installed font on the calling GUI thread before workers
         # paint offscreen QImages. The storage-only API remains Qt-independent.
@@ -209,6 +219,7 @@ class ProcessingService:
         def operation(_cancel):
             self.check_idle(entry)
             self._files(entry.folder)
+            validate_operation_scope(entry)
             from PySide6.QtCore import QFile
 
             result = QFile.moveToTrash(str(entry.folder))
@@ -255,6 +266,7 @@ class ProcessingService:
         if destination.exists() or destination == source or source in destination.parents:
             raise ValueError("目标已存在或位于源目录内，未覆盖任何文件")
         self._files(source)
+        validate_operation_scope(entry)
         operation = uuid4().hex
         journal = self.repository.root / "processing-operations" / f"{operation}.json"
         journal.parent.mkdir(parents=True, exist_ok=True)
@@ -263,6 +275,13 @@ class ProcessingService:
         staging = parent / f".processing-move-{operation}"
         try:
             if self._same_volume(source, parent):
+                if entry.scope == "batch" and destination.name != source.name:
+                    preserve_batch_identity(
+                        source,
+                        entry.devices[0].metadata["batch_id"],
+                        {d.folder.name: d.metadata.get("run_id", "") for d in entry.devices},
+                    )
+                    validate_operation_scope(entry)
                 source.rename(destination)
             else:
                 original = self._signature(source)
@@ -279,6 +298,11 @@ class ProcessingService:
                     raise ValueError("源目录边界发生变化")
                 self._files(source)
                 self.check_idle(entry)
+                validate_operation_scope(entry)
+                if self._signature(source) != original:
+                    raise OSError("发布后源数据发生变化，请核对两个副本")
+                if not destination.is_dir() or self._signature(destination) != original:
+                    raise OSError("目标目录已不可用或校验失败，源数据保留")
                 shutil.rmtree(source)
             self.catalog.add_root(destination)
             state.update(state="complete")

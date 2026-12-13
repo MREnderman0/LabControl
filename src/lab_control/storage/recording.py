@@ -26,8 +26,8 @@ from typing import Any, Callable, Iterator
 import numpy as np
 
 from lab_control.domain.frames import FrozenDict, batch_bytes, validate_recorded_batch
-from lab_control.domain.instruments import MeasurementBatch, ValidationError, jsonable
-from lab_control.domain.recording import RecordingOutcome
+from lab_control.domain.instruments import MeasurementBatch, ValidationError, is_channel_overload, jsonable
+from lab_control.domain.recording import RecordingOutcome, recording_problem
 from lab_control.domain.workspace import WORKSPACE_MODES
 from lab_control.storage.frame_timing import TIMING_COLUMNS, timing_columns
 from lab_control.storage.layout import manifest, raw_folder
@@ -87,6 +87,7 @@ class SegmentWriter:
             for f in fields(batch)
             if f.name not in {"configuration", "settings_timestamps", "measurements"}
         }
+        metadata["measurement_count"] = len(batch.measurements)
         with connection:
             connection.execute("INSERT OR IGNORE INTO configs VALUES (?, ?)", (config_id, config))
             connection.execute("INSERT INTO frames VALUES (?, ?, ?)", (sequence, config_id, _json(metadata)))
@@ -144,9 +145,12 @@ def read_frames(path: Path, after: int = 0) -> Iterator[dict[str, Any]]:
         ):
             frame = json.loads(document) | json.loads(config)
             frame.update(sequence=sequence, config_id=config_id, measurements=[])
-            for descriptor, data, axis in connection.execute(
-                "SELECT document, data, axis FROM samples WHERE seq=? ORDER BY idx", (sequence,)
+            expected = frame.pop("measurement_count", None)
+            for index, descriptor, data, axis in connection.execute(
+                "SELECT idx, document, data, axis FROM samples WHERE seq=? ORDER BY idx", (sequence,)
             ):
+                if index != len(frame["measurements"]):
+                    raise ValueError(f"记录第 {sequence} 帧的测量项编号不连续")
                 sample = json.loads(descriptor)
                 sample["values"] = np.frombuffer(data, dtype=sample.pop("dtype")).reshape(sample.pop("shape"))
                 axis_dtype, axis_shape = sample.pop("axis_dtype"), sample.pop("axis_shape")
@@ -154,6 +158,8 @@ def read_frames(path: Path, after: int = 0) -> Iterator[dict[str, Any]]:
                     None if axis is None else np.frombuffer(axis, dtype=axis_dtype).reshape(axis_shape)
                 )
                 frame["measurements"].append(sample)
+            if expected is not None and len(frame["measurements"]) != expected:
+                raise ValueError(f"记录第 {sequence} 帧的测量项数与写入时不符")
             yield frame
     finally:
         connection.close()
@@ -218,7 +224,11 @@ def convert_csv(folder: Path) -> dict[str, Any]:
                         if csv_version == 2
                         else ()
                     )
-                    for x, value in zip(axis, values, strict=True):
+                    points = zip(axis, values, strict=True)
+                    missing = is_channel_overload(
+                        sample["quality"], values, sample["axis"], sample.get("metadata", {})
+                    )
+                    for x, value in [(None, None)] if missing else points:
                         writer.writerow(
                             [
                                 frame["sequence"],
@@ -230,8 +240,8 @@ def convert_csv(folder: Path) -> dict[str, Any]:
                                 sample["quality"],
                                 x,
                                 sample["axis_unit"],
-                                np.real(value),
-                                np.imag(value),
+                                np.real(value) if value is not None else None,
+                                np.imag(value) if value is not None else None,
                                 *sample_timing,
                             ]
                         )
@@ -292,6 +302,8 @@ class Recording:
         self.queue: deque[tuple[int, MeasurementBatch, int]] = deque()
         self.reserved = 0
         self.buffered = self.buffer_bytes = 0
+        self.payload_bytes = 0
+        self.capacity: dict[str, Any] = {}
         self.received = self.committed = self.converted = 0
         self.last_path = self.error = self.csv_error = self.pause_reason = ""
         self.write_seconds = self.csv_seconds = 0.0
@@ -355,6 +367,7 @@ class Recording:
                 self.event.set()
                 return False
             self.received += 1
+            self.payload_bytes += size
             self.buffered += 1
             self.buffer_bytes += size
             self.queue.append((self.received, batch, size))
@@ -391,7 +404,16 @@ class Recording:
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
+            state = "recording" if self.accepting else "draining"
+            if self.error:
+                state = "partial" if self.committed else "failed"
+            elif self.pause_reason or (self.binary_done and self.csv_error):
+                state = "partial"
+            elif self.binary_done:
+                state = "complete" if self.converted == self.committed else "converting"
             return dict(
+                recording_status=state,
+                **self.capacity,
                 received=self.received,
                 pending=self.buffered,
                 committed=self.committed,
@@ -440,7 +462,7 @@ class Recording:
         if self.context.layout_version == 2:
             from lab_control.storage.analysis import write_description
 
-            error = self.error or self.csv_error
+            error = recording_problem(self.snapshot())
             write_description(
                 self.folder, "保存未完整完成" if error else "原始数据已保存；分析 CSV 已完成", error=error
             )

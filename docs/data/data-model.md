@@ -144,6 +144,12 @@ NPZ 使用 NumPy 数据数组，不保存 pickle 对象。CSV 使用 UTF-8 BOM �
 
 ### 连续记录格式 v1
 
+新写入的帧在元数据中额外保存 `measurement_count`。读取时检查测量项序号连续且数量一致。旧帧仍能读取，但缺少数量字段时只能发现首项或中间项缺失，无法仅凭序号识别最后一项丢失。
+
+每次准备保存目录时，`_raw/recording.json` 中的 `acquisition_build` 保存采集程序版本、Python 版本和运行源码摘要。源码运行时首次计算，目录版从构建清单读取。旧记录或无法取得的摘要留空。后续处理使用自身版本信息，不能覆盖采集时的信息。
+
+同批多台设备共用根目录的 `batch.json`。其中的 `version`、`batch_id` 和 `members` 将各设备目录名关联到各自的 `run_id`。并行准备目录时串行更新清单，使用临时文件原子替换。扫描旧目录时无需写入清单。
+
 新版连续记录的 `_raw` 包含 segment-00001.sqlite3 等分段文件、转换检查点和状态，以及停止时的 summary.json。SQLite user_version=1：configs 保存配置和原始设置时间，按 SHA256 内容版本去重；frames 保存递增序号、配置版本引用、时间、身份、质量验证级别和性能；samples 保存各通道元数据、dtype、shape 及 values/axis BLOB，保留复数、字节序和精度，不使用 pickle。一个帧的所有通道和配置引用在同一事务提交，转换进程只读取已提交帧。
 
 旧布局连续 CSV 含 sequence、config_id 列，仍以 UTF-8 和原检查点恢复；旧单帧 CSV 使用 BOM。可离线执行 `python -m lab_control.storage.recording --csv <记录目录>` 恢复转换，按布局版本选择分析或旧详细 CSV，不连接仪器。read_frames 继续接受分段文件路径；历史 JSON/CSV/NPZ 文件不迁移、不改写。
@@ -151,6 +157,10 @@ NPZ 使用 NumPy 数据数组，不保存 pickle 对象。CSV 使用 UTF-8 BOM �
 录制摘要及会话状态区分 received、pending、committed、converted、paused、error、csv_error；已收到不等于已落盘，CSV 转换失败不修改二进制提交数。start_acquisition 仍返回路径列表，路径单位改为分段文件，实际帧数见摘要。MonitorFrame 增加单调时钟 received_at 用于显示延迟，不用它替代 UTC 数据时间。
 
 ### 面向 Excel／Origin 的分析 CSV
+
+`recording_status` 表示采集记录的整体状态，运行中可为 `recording`、`draining`、`converting`，结束时可为 `complete`、`partial` 或 `failed`。单独的 `analysis_state` 只反映 CSV 进度。缓冲区满而暂停时，已提交帧即便全部导出仍保留暂停原因和部分完成状态。重建 CSV 可以解除旧的转换错误，不能消除原始采集中断。
+
+转换监督线程每 10 秒尝试读取一次磁盘剩余空间。低于 1 GiB 或按已接纳帧的平均字节速率估计不足 10 分钟时，界面提示检查空间。估算未计入 CSV、数据库开销、其他进程和速率变化，不作为停止采集的依据。转换子进程连续 300 秒没有更新检查点时结束该子进程，保留原始记录和故障原因。确认空间充足后可从检查点恢复，或另选新目录重新导出。
 
 所有分析 CSV 使用 UTF-8 BOM、中文首行表头和带单位列名；不按界面精度舍入数值。`数据_00001.csv` 等文件跨原始数据库分段追加，每文件最多 100 万数据行或 100 MiB（含 BOM 与表头），优先在帧间轮转；超大帧跨文件时保留帧号和连续点序号。通道、物理量、单位及列结构变化开启新文件，点数和横轴数值变化不改变列结构。
 

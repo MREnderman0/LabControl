@@ -212,6 +212,11 @@ class Keithley2701Adapter(ScpiAdapter):
         if not all(e in {"READ", "UNIT", "RNUM", "TST", "CHAN", "LIM"} for e in elements):
             raise Unsupported("Unrecognized 2701 response format")
         functions = self._functions(channels)
+        temperature_unit = None
+        if self.pt100 is not None:
+            temperature_unit = "C"
+        elif "TEMP" in functions.values():
+            temperature_unit = self._query("UNIT:TEMP?")
         changed_format = set(elements) != set(TAGGED_FORMAT.split(","))
         measurements = []
         native_touched = False
@@ -237,7 +242,12 @@ class Keithley2701Adapter(ScpiAdapter):
                 elif channel_list(selected) != (channel,):
                     raise DeviceError(f"2701 failed to select channel {channel}", "readback_mismatch")
                 raw = self._query("DATA:FRESH?")
-                reading = tagged_reading(raw, channel, "TEMP" if self.pt100 else functions[channel])
+                reading = tagged_reading(
+                    raw,
+                    channel,
+                    "TEMP" if self.pt100 else functions[channel],
+                    temperature_unit=temperature_unit,
+                )
                 if self.pt100 is not None:
                     if reading.unit != "°C":
                         raise DeviceError(
