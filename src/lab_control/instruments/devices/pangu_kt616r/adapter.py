@@ -26,6 +26,11 @@ ADAPTER_ID = "pangu.kt616r"
 # Observed with all inputs disconnected. Suppress the ambiguous reading.
 UNCONFIRMED_RAW = -32640
 UNCONFIRMED_FLOAT = struct.unpack(">f", bytes.fromhex("c3a33333"))[0]
+# Compare in the same IEEE binary32 representation as the instrument.
+ABSOLUTE_ZERO = {
+    unit: struct.unpack(">f", struct.pack(">f", value))[0]
+    for unit, value in {"°C": -273.15, "°F": -459.67, "K": 0.0}.items()
+}
 
 
 def capability_schema(_config: ConnectionConfig) -> CapabilitySet:
@@ -48,7 +53,8 @@ class RecorderAdapter:
         self.transport = transport
         self.settings = Settings.from_config(config)
         self.identity: DeviceIdentity | None = None
-        self.capability_details = {
+        self.capability_details: dict[str, object] = {
+            "idle_readback": "input_raw",
             "acquisition_channel_selection": "scan_list",
             "acquisition_channels": list(self.settings.channels),
         }
@@ -58,10 +64,9 @@ class RecorderAdapter:
 
     def identify(self) -> DeviceIdentity:
         raw = self.raw_inputs()
-        self.transport.inputs(self.settings.station, 100, 32)
+        block = self.transport.inputs(self.settings.station, 100, 32)
         if not any(option.startswith("channels=") for option in self.config.options):
-            active = [ch for ch, value in zip(CHANNELS, raw, strict=True) if value != UNCONFIRMED_RAW]
-            self.capability_details["acquisition_channels"] = active or list(CHANNELS)
+            self._select_inputs(raw, block)
         self.identity = DeviceIdentity(
             "Pangu",
             "KT616R",
@@ -69,6 +74,27 @@ class RecorderAdapter:
             raw="Operator-selected KT616R; FC04 input banks 30001–30016 and 30101–30132 responded. No serial readback.",
         )
         return self.identity
+
+    def _select_inputs(self, raw, block):
+        active = [ch for ch in CHANNELS if self._sample(raw, block, ch) is not None]
+        self.capability_details.update(
+            acquisition_channels=active,
+            unconfirmed_channels=[ch for ch in CHANNELS if ch not in active],
+            acquisition_waiting=not active,
+        )
+
+    def _sample(self, raw, block, ch):
+        if raw[ch - 1] == UNCONFIRMED_RAW:
+            return None
+        if not self.settings.order:
+            return raw[ch - 1]
+        word = block[4 * (ch - 1) : 4 * ch]
+        value = struct.unpack(">f", bytes(word[i] for i in ORDERS[self.settings.order]))[0]
+        if not math.isfinite(value) or value == UNCONFIRMED_FLOAT:
+            return None
+        if value < ABSOLUTE_ZERO.get(self.settings.unit, -math.inf):
+            return None
+        return value
 
     def capabilities(self) -> CapabilitySet:
         return capability_schema(self.config)
@@ -93,7 +119,11 @@ class RecorderAdapter:
             self.capabilities().get(name)
         if not operations:
             return ()
-        value = self.raw_inputs()[channel - 1]
+        raw = self.raw_inputs()
+        if self.capability_details.get("acquisition_waiting"):
+            block = self.transport.inputs(self.settings.station, 100, 32) if self.settings.order else b""
+            self._select_inputs(raw, block)
+        value = raw[channel - 1]
         return tuple(ParameterReading(name, channel, value, source="instrument") for name in operations)
 
     def apply(self, command: DeviceCommand) -> ApplyResult:
@@ -112,23 +142,15 @@ class RecorderAdapter:
         block = self.transport.inputs(self.settings.station, 100, 32) if order else b""
         measurements = []
         for ch in request.channels:
-            unconfirmed = raw[ch - 1] == UNCONFIRMED_RAW
+            value = self._sample(raw, block, ch)
             if order:
-                word = block[4 * (ch - 1) : 4 * ch]
-                value = struct.unpack(">f", bytes(word[i] for i in ORDERS[order]))[0]
-                # Same field observation as int16 0x8080. Preserve the wire value in status/trace.
-                unconfirmed = unconfirmed or not math.isfinite(value) or value == UNCONFIRMED_FLOAT
                 unit = self.settings.unit
-                # A channel may disconnect between the integer and floating bank reads.
-                if unit == "°C" and value < -273.15:
-                    unconfirmed = True
                 quantity = "temperature" if unit in {"°C", "°F", "K"} else "process_value"
             else:
-                value = raw[ch - 1]
                 unit, quantity = "count", "input_raw"
-            if unconfirmed:
+            if value is None:
                 raise DeviceError(
-                    f"CH{ch} 读数未确认（现场空载特征或非有限值），本帧不参与监测和记录",
+                    f"CH{ch} 读数未确认（空载、非有限值或低于绝对零度），本帧不参与监测和记录",
                     "acquisition_setup_blocked",
                 )
             measurements.append(Measurement(quantity, unit, (value,), ch))

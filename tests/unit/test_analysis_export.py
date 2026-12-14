@@ -1,5 +1,8 @@
 import csv
 import json
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -58,6 +61,84 @@ def table(path):
     assert path.read_bytes().startswith(b"\xef\xbb\xbf")
     with path.open(encoding="utf-8-sig", newline="") as stream:
         return list(csv.DictReader(stream))
+
+
+def test_segment_rotation_publishes_only_initialized_databases(tmp_path, monkeypatch):
+    context = SaveContext(tmp_path, "general", "continuous", identity=IDENTITY)
+    folder = context.prepare()
+    writer = SegmentWriter(context.raw_folder, size=1)
+    entered, release = threading.Event(), threading.Event()
+    connect = sqlite3.connect
+
+    def stall(path, *args, **kwargs):
+        db = connect(path, *args, **kwargs)
+        if isinstance(path, Path) and path.name.startswith(".creating-"):
+            entered.set()
+            assert release.wait(8)
+        return db
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(writer.append, 1, frame(curve())).result()
+        monkeypatch.setattr(sqlite3, "connect", stall)
+        future = worker.submit(writer.append, 2, frame(curve()))
+        try:
+            assert entered.wait(4)
+            assert len(list(context.raw_folder.glob("segment-*.sqlite3"))) == 1
+            assert convert_csv(folder)["converted"] == 1
+        finally:
+            release.set()
+        future.result()
+        worker.submit(writer.close).result()
+    assert convert_csv(folder)["converted"] == 2
+    assert analysis.verify_analysis(folder)["equal"]
+
+
+def test_live_incremental_conversion_resumes_at_last_segment(tmp_path, monkeypatch):
+    from lab_control.storage import recording as storage
+
+    context = SaveContext(tmp_path, "general", "continuous", identity=IDENTITY)
+    folder = context.prepare()
+    writer = SegmentWriter(context.raw_folder, size=1)
+    for seq in range(1, 7):
+        writer.append(seq, frame(curve()))
+    assert convert_csv(folder)["converted"] == 6
+    writer.append(7, frame(curve()))
+    writer.close()
+    opened = []
+    original = storage.read_frames
+
+    def observe(path, after=0):
+        opened.append(path.name)
+        yield from original(path, after)
+
+    monkeypatch.setattr(storage, "read_frames", observe)
+    assert convert_csv(folder)["converted"] == 7
+    assert opened == ["segment-00006.sqlite3", "segment-00007.sqlite3"]
+    assert analysis.verify_analysis(folder)["equal"]
+
+
+def test_open_never_reuses_an_existing_raw_segment(tmp_path):
+    folder = recording(tmp_path, frame(curve()))
+    segment = next(raw_folder(folder).glob("*.sqlite3"))
+    original = segment.read_bytes()
+    with pytest.raises(FileExistsError):
+        SegmentWriter(raw_folder(folder)).append(1, frame(curve()))
+    assert segment.read_bytes() == original
+
+
+def test_final_checkpoint_detects_truncated_csv_or_missing_old_segment(tmp_path):
+    folder = recording(tmp_path, frame(curve()), frame(curve()), size=1)
+    convert_csv(folder)
+    analysis.validate_final_checkpoint(folder, 2, 2)
+    data = folder / "数据_00001.csv"
+    original = data.read_bytes()
+    data.write_bytes(original[:-3])
+    with pytest.raises(ValueError, match="长度不一致"):
+        analysis.validate_final_checkpoint(folder, 2, 2)
+    data.write_bytes(original)
+    (raw_folder(folder) / "segment-00001.sqlite3").unlink()
+    with pytest.raises(ValueError, match="片段缺失"):
+        analysis.validate_final_checkpoint(folder, 2, 2)
 
 
 def test_bound_curve_slot_is_in_data_index_description_and_offline_export(tmp_path):

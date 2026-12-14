@@ -79,7 +79,9 @@ def verify_mock(runtime, *, connector: Path | None = None, codex: Path | None = 
     async def flow():
         async with Client(parameters, mode="legacy", read_timeout_seconds=20) as remote:
             tools = (await remote.list_tools()).tools
-            assert len(tools) == 28 and {"save_frame", "download_frame"} <= {t.name for t in tools}
+            assert len(tools) == 29 and {"save_frame", "download_frame", "get_live_state"} <= {
+                t.name for t in tools
+            }
 
             async def call(name, **kwargs):
                 result = await remote.call_tool(name, kwargs)

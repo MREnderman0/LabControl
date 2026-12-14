@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from lab_control.domain.recording import capture_warning, recording_problem
 from lab_control.ui.controller import WorkspaceController
 from lab_control.ui.kit import Dot, Switch
 from lab_control.ui.pages.monitoring.recording_state import (
@@ -111,6 +112,7 @@ class RecordingDeviceCard(QFrame):
         layout.addWidget(self.slot)
         controls = QHBoxLayout()
         self.enabled: QCheckBox = Switch("参与采样")
+        self.enabled.setToolTip("取消勾选将停止此设备当前的监测，包括从设备页启动的监测")
         self.enabled.toggled.connect(lambda _checked: self._changed())
         controls.addWidget(self.enabled)
         controls.addStretch()
@@ -192,7 +194,6 @@ class RecordingDeviceCard(QFrame):
             self.interval.blockSignals(True)
             self.interval.setValue(float(spec.get("interval", 0.5)))
             self.interval.blockSignals(False)
-        self.refresh()
 
     def show_details(self) -> None:
         self.details_dialog.adjustSize()
@@ -201,7 +202,7 @@ class RecordingDeviceCard(QFrame):
         self.details_dialog.raise_()
         self.details_dialog.activateWindow()
 
-    def refresh(self) -> None:
+    def refresh(self, task: dict | None = None) -> None:
         device_id = self.spec["device_id"]
         record = self.controller.records.get(device_id)
         if not record or not self.controller.has_connected_session(device_id):
@@ -209,7 +210,9 @@ class RecordingDeviceCard(QFrame):
             return
         if self.isHidden():
             self.show()
-        task = self.controller.runtime.monitoring.snapshots().get(device_id, {})
+        if task is None:
+            task = self.controller.acquisition_tasks(fresh=True).get(device_id, {})
+        session = self.controller.states.get(device_id, {})
         phase = recording_phase(task)
         state = task.get("recording_state", {})
         notice = recording_save_notice(task)
@@ -224,13 +227,19 @@ class RecordingDeviceCard(QFrame):
         elif task.get("recovering"):
             detail = task.get("notice") or "通信中断 · 正在自动重连，记录任务保留"
             status = "自动重连"
+        elif session.get("connectionState") == "degraded":
+            detail = session.get("lastError") or "连接异常"
+            status = "异常"
         elif phase == "preparing":
             detail = notice
             status = "准备中"
         elif state.get("error") or state.get("csv_error"):
             detail = notice
             status = "保存异常"
-        elif state.get("pause_reason") or state.get("paused"):
+        elif state.get("binary_done") and state.get("committed") == 0:
+            detail = notice
+            status = "无有效帧"
+        elif recording_problem(state) or capture_warning(state):
             detail = notice
             status = "记录不完整"
         elif state.get("capacity_warning") and not state.get("binary_done"):
@@ -262,7 +271,7 @@ class RecordingDeviceCard(QFrame):
         self.state.setToolTip(detail)
         self.state_dot.set_status(
             "err"
-            if status in {"异常", "保存异常", "记录不完整", "记录中"}
+            if status in {"异常", "保存异常", "记录不完整", "记录中", "无有效帧"}
             else "warn"
             if status in {"自动重连", "准备中", "收尾中", "转换中", "空间预警"}
             else "ok"

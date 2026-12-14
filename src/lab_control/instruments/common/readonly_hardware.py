@@ -263,9 +263,9 @@ def verify(
         report["stages"]["scan"] = "passed"
         stage = "connection"
         device_id = app.add(config)
-        identity = app.connect(device_id, configure_acquisition=False, admission=check_identity).result(
-            timeout=90
-        )
+        identity = app.connect(
+            device_id, configure_acquisition=False, allow_auto_record=False, admission=check_identity
+        ).result(timeout=90)
         report["identity"] = jsonable(identity)
         report["stages"].update(identity="passed", connection="passed")
         if config.transport == "visa":
@@ -294,7 +294,7 @@ def verify(
         for attempt in range(3):
             app.sessions.disconnect(device_id)
             reconnect_identity = app.connect(
-                device_id, configure_acquisition=False, admission=check_identity
+                device_id, configure_acquisition=False, allow_auto_record=False, admission=check_identity
             ).result(timeout=90)
             actual = snapshot()
             report["reconnections"].append(

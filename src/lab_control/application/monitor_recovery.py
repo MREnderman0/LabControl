@@ -24,6 +24,7 @@ class MonitorRecovery:
         if session is None or session.control_pending or session.control_group:
             return False
         if task.recovery is None:
+            task.recovery_recorder = task.recorder if task.recording else None
             task.recovery = Recovery(
                 str(error),
                 getattr(error, "code", "disconnected"),
@@ -34,7 +35,7 @@ class MonitorRecovery:
                     session,
                     task.recovery,
                     "acquisition_interrupted",
-                    task.recorder if task.recording else None,
+                    task.active_recovery_recorder,
                 )
             except Exception as exc:
                 owner._pause(device_id, str(exc))
@@ -77,15 +78,14 @@ class MonitorRecovery:
             recovery.cancelled.set()
             if task.recovery_pending is None:
                 session = owner.sessions.sessions.get(device_id)
+                recorder, task.recovery_recorder = task.active_recovery_recorder, None
                 task.recovery = None
                 if session:
                     session.recovery = None
                     if session.state == "recovering":
                         session.state = "degraded"
                     # Clear first: a broken disk must not repeatedly fail cleanup.
-                    owner.sessions.recovery.event(
-                        session, recovery, "acquisition_recovery_stopped", task.recorder
-                    )
+                    owner.sessions.recovery.event(session, recovery, "acquisition_recovery_stopped", recorder)
             return True
         if recovery.ready:
             return False

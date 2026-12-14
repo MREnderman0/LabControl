@@ -167,6 +167,14 @@ def test_intervals_staleness_retry_and_reconnection_versions(tmp_path, monkeypat
         for _ in range(10):
             cycle()
         assert session.read_sequence > sequence
+        # Even when time has not advanced, each requested setting refreshes once.
+        assert task.pending is None
+        refreshed = session.read_sequence
+        service.request(key)
+        for _ in range(10):
+            cycle()
+        assert session.read_sequence > refreshed
+        assert task.pending is None
         runtime.sessions.set_control_group(key, True)
         now[0] += 91
         assert service.status(key, ((1, "output"),))[0] == "同步已暂停"

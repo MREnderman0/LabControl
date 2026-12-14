@@ -30,6 +30,8 @@ class Repository:
     def __init__(self, root: Path | None = None, *, simulation: bool = False) -> None:
         self.root = root or application_home()
         self.simulation = simulation
+        self.invalid_inventory: dict[str, str] = {}
+        self._stats_lock = threading.Lock()
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.audit_sink = AuditSink(lambda event, **details: self.audit(event, **details))
@@ -64,10 +66,29 @@ class Repository:
             # opening the remaining device records; the original row remains
             # untouched for offline repair.
             result = []
-            for row in self.db.execute("SELECT document FROM inventory"):
-                document = json.loads(row[0])
-                if isinstance(document, dict) and isinstance(document.get("candidates"), dict):
+            damaged = {}
+            for key, raw in self.db.execute("SELECT id, document FROM inventory"):
+                try:
+                    document = json.loads(raw)
+                    if not isinstance(document, dict) or not key or document.get("id") != key:
+                        raise ValueError("库存编号不符")
+                    candidates = document.get("candidates")
+                    if (
+                        not isinstance(candidates, dict)
+                        or any(not isinstance(row, dict) for row in candidates.values())
+                        or not isinstance(document.get("config", {}), dict)
+                        or not isinstance(document.get("identity") or {}, dict)
+                    ):
+                        raise ValueError("库存结构不符")
                     result.append(document)
+                except (ValueError, TypeError, RecursionError) as exc:
+                    damaged[key] = str(exc)
+            if damaged != self.invalid_inventory:
+                self.invalid_inventory = damaged
+                if damaged:
+                    self.audit_sink.try_record(
+                        "inventory_error", error="已隔离损坏的库存行，原件保留", rows=damaged
+                    )
             return result
 
     def save(self, record: dict[str, Any]) -> None:
@@ -77,6 +98,8 @@ class Repository:
         """Commit related inventory changes together, rolling back every row on failure."""
         rows = [(record["id"], json.dumps(jsonable(record), ensure_ascii=False)) for record in records]
         with self.lock, self.db:
+            if self.invalid_inventory.keys() & ({key for key, _ in rows} | set(remove_ids)):
+                raise ValueError("该资产的库存记录已隔离，请先修复原始库存")
             self.db.executemany(
                 "INSERT OR REPLACE INTO inventory VALUES (?, ?)",
                 rows,
@@ -93,16 +116,26 @@ class Repository:
 
     def remove_inventory(self, device_id: str) -> None:
         with self.lock, self.db:
+            if device_id in self.invalid_inventory:
+                raise ValueError("已隔离的原始库存不能自动删除")
             self.db.execute("DELETE FROM inventory WHERE id = ?", (device_id,))
 
     def audit(self, event: str, **details: Any) -> None:
-        with self.lock:
+        telemetry = event == "pipeline_statistics"
+        with self._stats_lock if telemetry else self.lock:
             folder = self.root / "logs"
-            folder.mkdir(exist_ok=True)
-            with (folder / f"{utc_now()[:10]}.jsonl").open("a", encoding="utf-8") as stream:
+            if telemetry:
+                folder /= "performance"
+                if os.environ.get("LAB_CONTROL_TRACE_FRAMES") != "1":
+                    from lab_control.storage.audit import compact_statistics
+
+                    details = compact_statistics(details)
+            folder.mkdir(exist_ok=True, parents=True)
+            stamp = utc_now()
+            with (folder / f"{stamp[:10]}.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(
                     json.dumps(
-                        jsonable({"timestamp": utc_now(), "event": event, **details}),
+                        jsonable({"timestamp": stamp, "event": event, **details}),
                         ensure_ascii=False,
                         allow_nan=False,
                     )
@@ -272,7 +305,9 @@ class Repository:
                 pass
             raise
         atomic_json(raw / "snapshot.json", document)
-        summary.update(binary_done=True, committed=1)
+        from lab_control.storage.raw_validation import archive_digest
+
+        summary.update(binary_done=True, committed=1, archive_sha256=archive_digest(raw / "samples.npz"))
         atomic_json(raw / "summary.json", summary)
         if context.layout_version == 2:
             from lab_control.domain.instruments import DeviceError

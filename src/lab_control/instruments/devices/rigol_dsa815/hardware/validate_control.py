@@ -235,7 +235,7 @@ class TestSession:
         if self.app.sessions.sessions[self.key].state == "degraded":
             self.report["recovery_connection"] = "one identity-checked connection"
             self.app.sessions.disconnect(self.key)
-            self.app.connect(self.key, configure_acquisition=False).result(65)
+            self.app.connect(self.key, configure_acquisition=False, allow_auto_record=False).result(65)
         self.report["before_restore"] = self.snapshot()
         self.save()
         self.apply("continuous", False)
@@ -474,7 +474,7 @@ def verify(
 
         app.sessions.factory = factory
         key = app.add(config)
-        identity = app.connect(key, configure_acquisition=False).result(65)
+        identity = app.connect(key, configure_acquisition=False, allow_auto_record=False).result(65)
         report.update(identity=jsonable(identity), inventory_id=key)
         report["stages"].update(identity="passed", connection="passed")
         test = TestSession(app, key, report, folder)
@@ -537,7 +537,9 @@ def verify(
                 test.passed("restoration")
                 for _ in range(3):
                     app.sessions.disconnect(test.key)
-                    identity = app.connect(test.key, configure_acquisition=False).result(65)
+                    identity = app.connect(
+                        test.key, configure_acquisition=False, allow_auto_record=False
+                    ).result(65)
                     final = test.snapshot()
                     if differences(final, original):
                         raise DeviceError("Reconnected state differs from backup", "readback_mismatch")

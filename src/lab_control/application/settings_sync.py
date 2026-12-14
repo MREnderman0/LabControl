@@ -45,9 +45,10 @@ class SyncTask:
     retry_key_at: dict[Key, float] = field(default_factory=dict)
     retry_at: float = 0
     failures: int = 0
-    force_after: float = 0
+    refresh_through: int = 0
     batches: int = 0
     last_log: tuple[str, str] | None = None
+    waiting_inputs: bool = False
 
 
 class SettingsSync:
@@ -55,6 +56,7 @@ class SettingsSync:
         self.sessions = sessions
         self.wake = wake
         self.on_disconnect: Callable[[str, str, Exception], None] = lambda *_: None
+        self.on_inputs_ready: Callable[[str, str], None] = lambda *_: None
         self.enabled = False
         self.focus = ""
         self.advanced: tuple[Key, ...] = ()
@@ -79,7 +81,10 @@ class SettingsSync:
     def request(self, device_id: str) -> None:
         task = self.tasks.get(device_id)
         if task:
-            task.force_after = time.monotonic()
+            # The clock can return the same tick for a refresh and its reply.
+            # Only invalidate readings that existed when the user requested it.
+            frames = self.sessions.readback_frames(device_id)
+            task.refresh_through = max((f.sequence for f in frames.values()), default=0)
 
     def wanted(self, device_id: str) -> dict[Key, Any]:
         snapshot = self.sessions.capability_snapshot(device_id)
@@ -94,6 +99,10 @@ class SettingsSync:
             "oscilloscope": SCOPE_SETTINGS,
         }.get(category, ())
         requested = set(self.advanced) if device_id == self.focus else set()
+        # Models without a settings panel can nominate one passive status read.
+        # It runs on the normal idle worker, never a second connection.
+        if operation := snapshot.details.get("idle_readback"):
+            requested.add((1, operation))
         result = {}
         for channel, schema in snapshot.channels.items():
             for cap in schema.operations:
@@ -201,6 +210,15 @@ class SettingsSync:
                 else:
                     task.transport_timeouts = 0
                     wanted = self.wanted(device_id)
+                    caps = self.sessions.capability_snapshot(device_id)
+                    if (
+                        task.waiting_inputs
+                        and caps
+                        and not caps.stale
+                        and caps.details.get("acquisition_channels")
+                    ):
+                        task.waiting_inputs = False
+                        self.on_inputs_ready(device_id, state["adapterId"])
                     returned = {(r.channel, r.operation): r for r in readings}
                     for key in task.keys:
                         reading = returned.get(key)
@@ -221,8 +239,11 @@ class SettingsSync:
                         self._transition(device_id, task, "healthy")
         for device_id, state in states.items():
             if device_id not in self.tasks and self.wanted(device_id):
+                caps = self.sessions.capability_snapshot(device_id)
                 self.tasks[device_id] = SyncTask(
-                    state["sessionId"], configuration_version=state.get("configurationVersion", 0)
+                    state["sessionId"],
+                    waiting_inputs=bool(caps and caps.details.get("acquisition_waiting")),
+                    configuration_version=state.get("configurationVersion", 0),
                 )
                 self.round_robin.append(device_id)
         self.round_robin = list(dict.fromkeys(k for k in self.round_robin if k in self.tasks))
@@ -241,7 +262,7 @@ class SettingsSync:
             ):
                 continue
             frames = self.sessions.readback_frames(device_id)
-            interval = self.poll_interval(device_id)
+            interval = 10.0 if task.waiting_inputs else self.poll_interval(device_id)
             wanted = self.wanted(device_id)
             due = [
                 key
@@ -250,7 +271,7 @@ class SettingsSync:
                 and (
                     not self.current(frames.get(key), state)
                     or key in task.errors
-                    or frames[key].received_at < task.force_after
+                    or frames[key].sequence <= task.refresh_through
                     or now - frames[key].received_at >= interval
                 )
             ]

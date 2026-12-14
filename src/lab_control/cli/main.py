@@ -19,7 +19,11 @@ def output(value: Any) -> None:
 
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
-        description="LabControl hardware test tools. Default operations are read-only."
+        description=(
+            "Checks and set previews skip acquisition setup, automatic recording and control release. "
+            "Explicit capture can configure acquisition mode. Capture and authorized writes may release "
+            "control on exit."
+        )
     )
     root.add_argument("--config", type=Path, help="UTF-8 TOML configuration")
     root.add_argument("--resource", help="Exact resource; always select explicitly for hardware tests")
@@ -113,7 +117,6 @@ def main(argv: list[str] | None = None) -> int:
             }
         )
         return 0
-    app: ApplicationRuntime | None = None
     try:
         if args.action == "components":
             from lab_control.deployment.environment import export_report
@@ -206,175 +209,185 @@ def main(argv: list[str] | None = None) -> int:
             )
             output(report)
             return 0 if report.get("checks_passed") else 1
-        with ApplicationRuntime(configs, root=args.home, hardware=not args.mock) as app:
-            if args.action == "doctor":
-                output(app.diagnostics())
-                return 0
-            if args.action == "scan":
-                output({"scan": app.discovery.scan().result(), "devices": app.inventory.all()})
-                return 0
-            if args.action == "scan-stress":
-                from lab_control.application.testing import scan_stress
-
-                report = scan_stress(
-                    app,
-                    args.resources,
-                    args.repeats,
-                    args.capture_resource,
-                    AcquisitionRequest(
-                        args.kind, points=args.points, initiate=args.initiate, confirmed=args.confirm
-                    ),
-                )
-                output(
-                    {
-                        "report": str(app.repository.report(report)),
-                        "checks_passed": report["software_checks_passed"],
-                    }
-                )
-                return 0 if report["software_checks_passed"] else 2
-            if not args.resource:
-                raise DeviceError(
-                    "Specify --resource explicitly; a single configured device is not auto-selected",
-                    "device_required",
-                )
-            selected = [config for config in configs if config.resource == args.resource]
-            if len(selected) != 1:
-                raise DeviceError(
-                    "Select one unique resource from --config or supply --adapter", "device_required"
-                )
-            device_id = app.add(selected[0])
-            identity = app.connect(device_id).result()
-            sessions = app.sessions
-            if args.action == "identity":
-                output(identity)
-            elif args.action in {"capabilities", "status"}:
-                output(sessions.submit(device_id, args.action).result())
-            elif args.action == "refresh-capabilities":
-                output(sessions.submit(device_id, "refresh_capabilities").result())
-            elif args.action == "set":
-                parameters = json.loads(args.parameters.read_text(encoding="utf-8-sig"))
-                output(
-                    {
-                        "target": identity,
-                        "resource": args.resource,
-                        "operation": args.operation,
-                        "channel": args.channel,
-                        "parameters": parameters,
-                    }
-                )
-                if not args.write:
-                    raise DeviceError(
-                        "Preview only: add --write to authorize this change", "confirmation_required"
-                    )
-                result = sessions.submit(
-                    device_id, "apply", DeviceCommand(args.operation, parameters, args.channel, args.confirm)
-                ).result()
-                output(
-                    {
-                        "result": result,
-                        "report": str(
-                            app.repository.report(
-                                {
-                                    "timestamp": utc_now(),
-                                    "resource": args.resource,
-                                    "identity": identity,
-                                    "command": args.operation,
-                                    "parameters": parameters,
-                                    "result": result,
-                                    "hardware_accepted": False,
-                                }
-                            )
-                        ),
-                    }
-                )
-                if result.outcome != "success":
-                    return 2
-            elif args.action in {"acquire", "stream"}:
-                request = AcquisitionRequest(
-                    args.kind,
-                    tuple(int(c) for c in args.channels.split(",")),
-                    args.points,
-                    args.quantity,
-                    args.initiate,
-                    args.confirm,
-                )
-                if args.action == "stream":
-                    paths = sessions.start_acquisition(
-                        device_id, request, interval=args.interval, count=args.count, mode=args.mode
-                    ).result()
-                    output(
-                        {
-                            "paths": paths,
-                            "report": str(
-                                app.repository.report(
-                                    {
-                                        "resource": args.resource,
-                                        "identity": identity,
-                                        "request": request,
-                                        "paths": paths,
-                                        "hardware_accepted": False,
-                                    }
-                                )
-                            ),
-                        }
-                    )
-                else:
-                    context = app.repository.new_save_context(
-                        args.mode, "single_frame", device_id=device_id, identity=identity
-                    )
-                    batch = sessions.submit(device_id, "acquire", request).result()
-                    path = app.repository.export(batch, args.mode, context=context)
-                    output(
-                        {
-                            "path": str(path),
-                            "timestamp": batch.timestamp,
-                            "quality": [measurement.quality for measurement in batch.measurements],
-                            "report": str(
-                                app.repository.report(
-                                    {
-                                        "identity": identity,
-                                        "resource": args.resource,
-                                        "request": request,
-                                        "data_path": str(path),
-                                        "quality": [m.quality for m in batch.measurements],
-                                        "hardware_accepted": False,
-                                    }
-                                )
-                            ),
-                        }
-                    )
-                    if any(
-                        measurement.quality not in {"good", "simulated"} for measurement in batch.measurements
-                    ):
-                        return 2
-            else:
-                report = {
-                    "timestamp": utc_now(),
-                    "identity": identity,
-                    "resource": args.resource,
-                    "capabilities": sessions.submit(device_id, "capabilities").result(),
-                    "capability_snapshot": sessions.capability_snapshot(device_id),
-                    "status": sessions.submit(device_id, "status").result(),
-                    "test_scope": "identity/capabilities/status only; no writes or output changes",
-                    "hardware_accepted": False,
-                }
-                output({"report": str(app.repository.report(report))})
-        return 0
+        app = ApplicationRuntime(configs, root=args.home, hardware=not args.mock)
+        return _run_runtime(app, args, configs)
     except (DeviceError, ValueError, OSError, KeyError) as exc:
-        failure = {
-            "error": str(exc),
-            "code": getattr(exc, "code", "invalid_input"),
-            "resource": args.resource,
-            "action": args.action,
-            "timestamp": utc_now(),
-            "hardware_accepted": False,
-        }
-        if app is not None and args.action in {"test", "set", "acquire", "stream"}:
-            failure["report"] = str(app.repository.report(failure))
-        output(failure)
+        output(_failure(args, exc))
         return 2
     except KeyboardInterrupt:
         return 130
+
+
+def _failure(args, exc):
+    return {
+        "error": str(exc),
+        "code": getattr(exc, "code", "invalid_input"),
+        "resource": args.resource,
+        "action": args.action,
+        "timestamp": utc_now(),
+        "hardware_accepted": False,
+    }
+
+
+def _run_runtime(app, args, configs):
+    """Publish one response and one report after every cleanup attempt."""
+    report: dict[str, Any] = {}
+    status = 0
+    cleanup: list[str] = []
+    try:
+        try:
+            response, status = _execute(app, args, configs, report)
+        except (DeviceError, ValueError, OSError, KeyError) as exc:
+            response = _failure(args, exc)
+            if "preview" in report:
+                response["preview"] = report["preview"]
+            if "recording_status" in report:
+                response.update(report)
+                response.update(_failure(args, exc))
+            if args.action in {"test", "set", "acquire", "stream", "scan-stress"}:
+                report.update(response)
+            cleanup.extend(getattr(exc, "__notes__", ()))
+            status = 2
+    finally:
+        try:
+            app.close()
+        except Exception as exc:
+            cleanup.extend([str(exc), *getattr(exc, "__notes__", ())])
+    if cleanup:
+        if status == 0:
+            response = {"code": "cleanup_failed", "error": "设备清理失败，请核实设备最终状态"}
+        response.update(cleanup_errors=cleanup, device_final_state="unknown")
+        report.update(response, action=args.action, resource=args.resource, hardware_accepted=False)
+        status = 2
+    if report:
+        response["report"] = str(app.repository.report(report))
+    output(response)
+    return status
+
+
+def _execute(app, args, configs, report):
+    from lab_control.application.testing import connect_test_target, scan_stress
+
+    if args.action == "doctor":
+        return app.diagnostics(), 0
+    if args.action == "scan":
+        return {"scan": app.discovery.scan().result(), "devices": app.inventory.all()}, 0
+    if args.action == "scan-stress":
+        report.update(
+            scan_stress(
+                app,
+                args.resources,
+                args.repeats,
+                args.capture_resource,
+                AcquisitionRequest(
+                    args.kind, points=args.points, initiate=args.initiate, confirmed=args.confirm
+                ),
+            )
+        )
+        passed = report["software_checks_passed"]
+        return {"checks_passed": passed}, 0 if passed else 2
+    if not args.resource:
+        raise DeviceError(
+            "Specify --resource explicitly; a single configured device is not auto-selected",
+            "device_required",
+        )
+    selected = [config for config in configs if config.resource == args.resource]
+    if len(selected) != 1:
+        raise DeviceError("Select one unique resource from --config or supply --adapter", "device_required")
+    if args.action in {"test", "status"}:
+        from lab_control.instruments.registry import PROFILES
+
+        profile = PROFILES.get(selected[0].adapter)
+        # A channel selector such as INST:NSEL is an instrument write even when
+        # the following operation is a query. It belongs to explicit monitoring.
+        if profile and any(profile.commands[key].select for key in profile.status):
+            raise DeviceError(
+                "读取完整状态需要切换仪器所选通道，纯只读检查已跳过。可单独查询身份或明确启动监测。",
+                "readonly_unavailable",
+            )
+    device_id = app.add(selected[0])
+    sessions = app.sessions
+    request = None
+    if args.action in {"acquire", "stream"}:
+        request = AcquisitionRequest(
+            args.kind,
+            tuple(int(c) for c in args.channels.split(",")),
+            args.points,
+            args.quantity,
+            args.initiate,
+            args.confirm,
+        )
+        if args.action == "stream":
+            from lab_control.application.acquisition_pipeline import validate_cadence
+
+            validate_cadence(args.interval, None, minimum=0.01)
+            if args.count < 1:
+                raise ValueError("Choose a positive frame count")
+    write = args.action == "set" and args.write
+    identity = connect_test_target(app, device_id, selected[0], capture=request, write=write)
+    if args.action == "identity":
+        return jsonable(identity), 0
+    if args.action in {"capabilities", "status", "refresh-capabilities"}:
+        return jsonable(sessions.submit(device_id, args.action.replace("-", "_")).result()), 0
+
+    report.update(
+        timestamp=utc_now(),
+        identity=identity,
+        resource=args.resource,
+        hardware_accepted=False,
+        acquisition_setup_allowed=request is not None,
+        auto_record_allowed=False,
+        release_control_allowed=write or request is not None,
+    )
+    if args.action == "set":
+        parameters = json.loads(args.parameters.read_text(encoding="utf-8-sig"))
+        preview = {
+            "target": identity,
+            "resource": args.resource,
+            "operation": args.operation,
+            "channel": args.channel,
+            "parameters": parameters,
+        }
+        report.update(preview=preview, command=args.operation, parameters=parameters)
+        if not args.write:
+            raise DeviceError("Preview only: add --write to authorize this change", "confirmation_required")
+        result = sessions.submit(
+            device_id, "apply", DeviceCommand(args.operation, parameters, args.channel, args.confirm)
+        ).result()
+        report["result"] = result
+        return {"preview": preview, "result": result}, 0 if result.outcome == "success" else 2
+    if request is not None:
+        report["request"] = request
+        if args.action == "stream":
+            with sessions.lock:
+                future = sessions.start_acquisition(
+                    device_id, request, interval=args.interval, count=args.count, mode=args.mode
+                )
+                recorder = sessions.sessions[device_id].direct_recording
+            try:
+                paths = future.result()
+            finally:
+                state = recorder.snapshot()
+                report.update(state, paths=recorder.outcome().paths)
+            report["paths"] = paths
+            return {"paths": paths, **state}, 0 if state["complete"] else 2
+        context = app.repository.new_save_context(
+            args.mode, "single_frame", device_id=device_id, identity=identity
+        )
+        batch = sessions.submit(device_id, "acquire", request).result()
+        path = app.repository.export(batch, args.mode, context=context)
+        quality = [m.quality for m in batch.measurements]
+        report.update(data_path=str(path), quality=quality)
+        return {"path": str(path), "timestamp": batch.timestamp, "quality": quality}, (
+            0 if all(q in {"good", "simulated"} for q in quality) else 2
+        )
+    report.update(
+        capabilities=sessions.submit(device_id, "capabilities").result(),
+        capability_snapshot=sessions.capability_snapshot(device_id),
+        status=sessions.submit(device_id, "status").result(),
+        test_scope="identity/capabilities/status only, acquisition setup and automatic recording disabled",
+    )
+    return {}, 0
 
 
 if __name__ == "__main__":

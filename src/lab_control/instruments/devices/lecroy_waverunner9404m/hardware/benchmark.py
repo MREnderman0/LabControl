@@ -216,7 +216,7 @@ def verify(config, folder: Path, *, rounds=3, frames=20, duration=60) -> dict[st
 
         app.sessions.factory = factory
         key = app.add(config)
-        identity = app.connect(key, configure_acquisition=False).result(120)
+        identity = app.connect(key, configure_acquisition=False, allow_auto_record=False).result(120)
         report["environment"]["visa"] = str(app.visa.manager.visalib)
         report["identity"] = jsonable(identity)
         report["stages"].update(connection="passed", identity="passed")
@@ -350,7 +350,9 @@ def verify(config, folder: Path, *, rounds=3, frames=20, duration=60) -> dict[st
                 app.monitoring.stop(test.device_id).result(120)
                 if app.sessions.sessions[test.device_id].state in {"error", "degraded"}:
                     app.sessions.disconnect(test.device_id)
-                    app.connect(test.device_id, configure_acquisition=False).result(120)
+                    app.connect(test.device_id, configure_acquisition=False, allow_auto_record=False).result(
+                        120
+                    )
                     cast(MetadataTransport, test.adapter.transport).writes_allowed = mutated
                 if mutated:
                     test.restore_parameters(original)
@@ -374,7 +376,9 @@ def verify(config, folder: Path, *, rounds=3, frames=20, duration=60) -> dict[st
                 report["reconnections"] = []
                 for index in range(3):
                     app.sessions.disconnect(test.device_id)
-                    actual = app.connect(test.device_id, configure_acquisition=False).result(120)
+                    actual = app.connect(
+                        test.device_id, configure_acquisition=False, allow_auto_record=False
+                    ).result(120)
                     if actual.key != identity.key or test.snapshot() != final:
                         raise DeviceError("Reconnect identity/settings differ", "reconnection_failed")
                     report["reconnections"].append({"attempt": index + 1, "identity": jsonable(actual)})

@@ -32,6 +32,8 @@ def identity_review_reason(record: dict[str, Any]) -> str:
     reason = record.get("probeReason")
     if reason == "identity_needs_review":
         return "串口描述缺少可区分的仪器身份"
+    if reason == "identity_requires_explicit_connection":
+        return "身份查询会切换面板控制模式，仅枚举端口，请手动连接并核验"
     if reason == "deferred_possible_alias_of_active_device":
         return "当前地址可能属于正在使用的仪器，缺少独立身份"
     if reason == "identified" and record.get("identity") and not record.get("identityKey"):
@@ -40,8 +42,17 @@ def identity_review_reason(record: dict[str, Any]) -> str:
 
 
 def presence_label(record: dict[str, Any], session: dict[str, Any] | None = None) -> str:
+    if (session or {}).get("connectionState") in {"degraded", "recovering"}:
+        return "连接待恢复"
+    if record.get("probeReason") == "cached_active_session" and session:
+        return "已有会话（扫描未复核）"
     if (session or {}).get("connectionState") in LIVE_CONNECTIONS:
         return "当前会话"
+    if (
+        record.get("probeReason") == "sdk_identity_requires_explicit_connection"
+        and record.get("presenceState") != "present"
+    ):
+        return "已配置，未枚举到"
     return {
         "present": "本次发现",
         "not_seen": "本次未发现",

@@ -6,7 +6,7 @@ import shutil
 import time
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSortFilterProxyModel, QStringListModel, Qt
 from PySide6.QtWidgets import (
@@ -341,19 +341,36 @@ class WorkspaceChrome:
         self._refresh_search()
         states = window.controller.states
         records = window.controller.records
-        online = sum(
-            states.get(key, {}).get("connectionState") in {"connected", "busy", "degraded", "recovering"}
-            for key in records
-        )
+        online = sum(states.get(key, {}).get("connectionState") in {"connected", "busy"} for key in records)
         kind = "真实设备" if window.runtime.hardware else "模拟演示"
         self.status_devices.setText(f"{kind} · {online} / {len(records)} 在线")
         self.runtime_text.setText(f"{'真实设备' if window.runtime.hardware else '演示版'} · {online} 台在线")
-        tasks: dict[str, Any] = window.runtime.monitoring.snapshots()
+        tasks = window.controller.acquisition_tasks()
         running = sum(bool(task.get("running")) for task in tasks.values())
         recording = sum(bool(task.get("recording")) for task in tasks.values())
+        finishing = sum(
+            bool(
+                task.get("stopping")
+                or (
+                    not task.get("recording")
+                    and not task.get("recording_preparing")
+                    and task.get("recording_state", {}).get("analysis_state") == "generating"
+                )
+            )
+            for task in tasks.values()
+        )
+        watches = tuple(window.watch_hub.recordings.values())
+        watch_count = sum(run.accepting for run in watches)
+        finishing += sum(not run.accepting and not run.done.is_set() for run in watches)
         self.runtime_dot.set_status("ok" if window.runtime.hardware else "warn", live=bool(running))
+        counts = (
+            ("采集中", running),
+            ("记录中", recording),
+            ("监视列表记录", watch_count),
+            ("收尾中", finishing),
+        )
         self.status_tasks.setText(
-            f"采集中 {running}" + (f" · 记录中 {recording}" if recording else "") if running else "无采集任务"
+            " · ".join(f"{label} {count}" for label, count in counts if count) or "无采集任务"
         )
         root = window.runtime.repository.data_root
         now = time.monotonic()

@@ -136,6 +136,11 @@ def driver_packages(names: list[str]) -> dict[str, list[str]]:
 
 def inspect_serial(component: dict, windows: dict) -> tuple[str, str]:
     detection = component["detection"]
+
+    def version(value):
+        return tuple(map(int, value.split("."))) if re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", str(value)) else ()
+
+    allowed = {version(v) for v in detection.get("driver_versions", [component["version"]])} - {()}
     bound = []
     for row in windows.get("drivers") or []:
         ids = str(row.get("HardwareID", "")) + " " + str(row.get("DeviceID", ""))
@@ -150,13 +155,16 @@ def inspect_serial(component: dict, windows: dict) -> tuple[str, str]:
     evidence = [f"DriverStore：{store or '未找到 ' + ', '.join(detection['infs'])}"]
     evidence.extend(f"{r.get('DeviceID')} → {r.get('InfName')} {r.get('DriverVersion')}" for r in bound)
     if not bound:
-        evidence.append(windows.get("drivers_error") or "未取得匹配的硬件 ID 与已绑定驱动版本")
-    if bound and all(r.get("IsSigned") and r.get("DriverVersion") == component["version"] for r in bound):
+        evidence.append(
+            windows.get("drivers_error")
+            or "未取得匹配的硬件 ID 与已绑定驱动版本，仅核对包版本，芯片兼容性待实机确认"
+        )
+    if bound and all(r.get("IsSigned") is True and version(r.get("DriverVersion")) in allowed for r in bound):
         return "ok", "；".join(evidence)
     if not bound and packages:
         # FTDI needs both bus and port INFs. Prolific's alternative INF names vary by chipset.
         required = detection.get("required_infs", [])
-        present = {inf for inf, versions in packages.items() if component["version"] in versions}
+        present = {inf for inf, versions in packages.items() if any(version(v) in allowed for v in versions)}
         if present and set(required).issubset(present):
             return "ok", "；".join(evidence)
     if bound or packages or store or "drivers" not in windows:

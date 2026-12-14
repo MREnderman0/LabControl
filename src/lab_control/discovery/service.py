@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Iterable
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any, Callable
 from uuid import uuid4
@@ -16,6 +17,7 @@ from lab_control.discovery.addresses import (
     network_host,
 )
 from lab_control.discovery.admission import probe_claims
+from lab_control.discovery.enumeration import Enumeration
 from lab_control.discovery.inventory import Inventory as Inventory
 from lab_control.discovery.presence import LIVE_CONNECTIONS
 from lab_control.discovery.probe_lifetime import ProbeCleanupError
@@ -40,6 +42,7 @@ class DiscoveryService:
         probe: Callable[[DiscoveryCandidate], tuple[DeviceIdentity, str]],
         *,
         probe_workers: int = 4,
+        isolate_native: bool = False,
         normalize_discovery_config: Callable[[ConnectionConfig, tuple[str, ...]], ConnectionConfig]
         | None = None,
         source_addresses: Callable[[], tuple[str, ...]] | None = None,
@@ -52,6 +55,9 @@ class DiscoveryService:
             probe,
         )
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="discovery")
+        self.enumeration = Enumeration(len(providers), isolate_native=isolate_native, sessions=sessions)
+        if isolate_native:
+            sessions.recovery.enumeration = self.enumeration
         self.probe_workers = max(1, int(probe_workers))
         self.normalize_discovery_config = normalize_discovery_config
         self.source_addresses = source_addresses
@@ -73,6 +79,9 @@ class DiscoveryService:
         with self.lock:
             return bool(self.future and not self.future.done())
 
+    def enumeration_active(self) -> bool:
+        return self.enumeration.busy()
+
     def scan(
         self,
         providers: tuple[DiscoveryProvider, ...] | None = None,
@@ -89,9 +98,20 @@ class DiscoveryService:
                 raise DeviceError("正在批量连接，请等待完成或停止连接", "connection_batch_busy")
             if self.future and not self.future.done():
                 raise DeviceError("A scan is already running", "scan_busy")
-            self.cancelled.clear()
+            self.cancelled = threading.Event()
+            self.progress = {
+                "id": uuid4().hex,
+                "startedAt": utc_now(),
+                "providers": {},
+                "items": [],
+                "state": "running",
+            }
+            if scope:
+                self.progress["scope"] = scope
             selected = self.providers if providers is None else tuple(providers)
-            self.future = self.worker.submit(self._scan, selected, preserve_presence, scope)
+            self.future = self.worker.submit(
+                self._scan, selected, preserve_presence, scope, self.progress, self.cancelled
+            )
             future = self.future
         on_complete = self.on_complete
         if on_complete is not None:
@@ -104,65 +124,60 @@ class DiscoveryService:
         return future
 
     def cancel(self, scan_id: str = "") -> None:
-        self.cancelled.set()
+        with self.lock:
+            if self.future and not self.future.done() and (not scan_id or scan_id == self.progress["id"]):
+                self.cancelled.set()
 
     def _scan(
         self,
         providers: tuple[DiscoveryProvider, ...],
-        preserve_presence: bool = False,
-        scope: str = "",
+        preserve_presence: bool,
+        scope: str,
+        report: dict[str, Any],
+        cancelled: threading.Event,
     ) -> dict[str, Any]:
         started = time.monotonic()
-        scan_id = uuid4().hex
-        report: dict[str, Any] = {
-            "id": scan_id,
-            "startedAt": utc_now(),
-            "providers": {},
-            "items": [],
-            "state": "running",
-        }
-        if scope:
-            report["scope"] = scope
-        self.progress = report
+        scan_id = report["id"]
         self.inventory.repository.audit("scan_started", scan_id=scan_id)
         successful: set[str] = set()
         observations: dict[str, list[DiscoveryCandidate]] = {}
-        with ThreadPoolExecutor(
-            max_workers=max(1, len(providers)), thread_name_prefix="enumerate"
-        ) as executor:
-            futures = {executor.submit(provider.enumerate): provider for provider in providers}
-            for future in as_completed(futures):
-                provider = futures[future]
-                try:
-                    result = future.result()
-                    if self.on_enumeration and not scope:
-                        self.on_enumeration(provider.name, result)
-                    successful.add(provider.name)
-                    report["providers"][provider.name] = {"count": len(result), "state": "success"}
-                    for candidate in result:
-                        key = canonical_resource(candidate.config.resource)
-                        observations.setdefault(key, []).append(candidate)
-                except Exception as exc:
-                    report["providers"][provider.name] = {
-                        "state": "error",
-                        "error": str(exc),
-                        "errorCode": exc.code if isinstance(exc, DeviceError) else "",
-                    }
-                self.inventory.repository.audit(
-                    "provider_completed",
-                    scan_id=scan_id,
-                    provider=provider.name,
-                    result=report["providers"][provider.name],
-                )
+        for provider, result, failure in self.enumeration.collect(providers, cancelled):
+            if failure is None:
+                if self.on_enumeration and not scope:
+                    self.on_enumeration(provider.name, result)
+                successful.add(provider.name)
+                report["providers"][provider.name] = {"count": len(result), "state": "success"}
+                for candidate in result:
+                    key = canonical_resource(candidate.config.resource)
+                    observations.setdefault(key, []).append(candidate)
+            else:
+                report["providers"][provider.name] = {
+                    "state": "error",
+                    "error": str(failure),
+                    "errorCode": getattr(failure, "code", ""),
+                }
+            self.inventory.repository.audit(
+                "provider_completed",
+                scan_id=scan_id,
+                provider=provider.name,
+                result=report["providers"][provider.name],
+            )
 
-        if self.enrich_candidates:
+        if cancelled.is_set():
+            observations.clear()
+        elif self.enrich_candidates:
             enriched = self.enrich_candidates(c for group in observations.values() for c in group)
             observations = {}
             for item in enriched:
                 observations.setdefault(canonical_resource(item.config.resource), []).append(item)
 
         available_sources: tuple[str, ...] = ()
-        if self.source_addresses is not None:
+        if (
+            self.source_addresses is not None
+            and self.normalize_discovery_config is not None
+            and not cancelled.is_set()
+            and any(c.source == "static_addresses" for group in observations.values() for c in group)
+        ):
             try:
                 available_sources = tuple(self.source_addresses())
             except DeviceError:
@@ -350,7 +365,7 @@ class DiscoveryService:
 
         # Each resource is leased atomically before opening a short-lived probe handle.
         def process(candidate: DiscoveryCandidate) -> dict[str, Any]:
-            if self.cancelled.is_set():
+            if cancelled.is_set():
                 return {"resource": candidate.config.resource, "reason": "cancelled"}
             identity, adapter, error, reason = None, candidate.config.adapter, "", "metadata_only"
             error_code = ""
@@ -413,6 +428,9 @@ class DiscoveryService:
                     elif blocking_owners:
                         reason = "deferred_possible_alias_of_active_device"
                         admission_basis = "owned_resource_or_asset"
+                    elif definition is not None and definition.discovery_enumeration_only:
+                        # The model requires a panel-control transition even for ID.
+                        reason = "identity_requires_explicit_connection"
                     elif (
                         definition is not None
                         and definition.manual_connection_only
@@ -546,7 +564,65 @@ class DiscoveryService:
             groups.setdefault(group_key or index, []).append((index, candidate))
 
         def process_group(group: list[tuple[int, DiscoveryCandidate]]) -> list[tuple[int, dict[str, Any]]]:
-            return [(index, process(candidate)) for index, candidate in group]
+            if len(group) == 1:
+                index, candidate = group[0]
+                return [(index, process(candidate))]
+            # Never infer equivalence from a shared IP alone. A model must opt in,
+            # LXI and a previous response at this exact address must agree, and
+            # one instance must identify successfully in this scan. A failed
+            # preferred endpoint always falls through to the remaining aliases.
+            verified = set()
+            rows = []
+            priority = {}
+            aliases = {}
+            for index, c in group:
+                key = c.descriptor.get("lxiIdentityKey")
+                definition = DEVICE_DEFINITIONS.get(c.config.adapter)
+                if (
+                    not key
+                    or not definition
+                    or c.error_code
+                    or c.source not in {"lan", "dhcp_leases"}
+                    or not getattr(definition.adapter_type, "equivalent_vxi_instances", False)
+                    or c.descriptor.get("expectedIdentityKey") != key
+                    or not re.fullmatch(r"TCPIP\d*::[^:]+::inst\d+::INSTR", c.config.resource, re.I)
+                ):
+                    continue
+                row = self.inventory.by_resource(c.config.resource) or {}
+                entry = row.get("candidates", {}).get(c.config.resource, {})
+                if (
+                    row.get("identityKey") != key
+                    or row.get("identityConflict")
+                    or entry.get("retired")
+                    or entry.get("verifiedIdentityKey") != key
+                    or can_recheck_network_conflict(row)
+                ):
+                    continue
+                if row.get("config", {}).get("resource") == c.config.resource:
+                    priority[index] = 0
+                elif "::INST0::" in c.config.resource.upper():
+                    priority[index] = 1
+                aliases[index] = (network_host(c.config.resource), key, row["id"])
+            for index, candidate in sorted(group, key=lambda item: priority.get(item[0], 2)):
+                alias = aliases.get(index)
+                if alias is not None and alias in verified and not cancelled.is_set():
+                    item = {
+                        "device_id": alias[2],
+                        "resource": candidate.config.resource,
+                        "reason": "known_alias_skipped",
+                        "error": "",
+                        "errorCode": "",
+                        "admissionBasis": "verified_peer",
+                        "blockingOwners": [],
+                        "probeTimeoutSeconds": candidate.config.timeout,
+                    }
+                    self.inventory.repository.audit("discovery_result", scan_id=scan_id, **item)
+                else:
+                    item = process(candidate)
+                    if alias and item["reason"] == "identified" and item["device_id"] == alias[2]:
+                        verified.add(alias)
+                rows.append((index, item))
+            return rows
 
         if groups:
             with ThreadPoolExecutor(
@@ -555,9 +631,15 @@ class DiscoveryService:
                 for completed in probe_executor.map(process_group, groups.values()):
                     results.update(completed)
         report["items"] = [results[index] for index in range(len(candidates))]
+        skipped: dict[str, list[str]] = {}
+        for item in report["items"]:
+            if item["reason"] == "known_alias_skipped":
+                skipped.setdefault(item["device_id"], []).append(item["resource"])
+        if skipped:
+            self.inventory.mark_skipped_aliases(scan_id, skipped)
         if not preserve_presence:
-            self.inventory.stale(scan_id, successful - {"configured"}, cancelled=self.cancelled.is_set())
-        if not self.cancelled.is_set() and (
+            self.inventory.stale(scan_id, successful - {"configured"}, cancelled=cancelled.is_set())
+        if not cancelled.is_set() and (
             (not preserve_presence and not scope and "lan" in successful)
             or (scope == "device_changes" and "dhcp_leases" in successful)
         ):
@@ -566,10 +648,11 @@ class DiscoveryService:
                 for item in report["items"]
                 if item.get("expectedIdentityKey")
             }
-            self.inventory.reconcile_network_conflicts(scan_id, self.cancelled.is_set, mismatches)
+            self.inventory.reconcile_network_conflicts(scan_id, cancelled.is_set, mismatches)
         report.update(
             {
-                "state": "cancelled" if self.cancelled.is_set() else "complete",
+                "state": "cancelled" if cancelled.is_set() else "complete",
+                "pendingEnumerations": self.enumeration.pending_names(),
                 "finishedAt": utc_now(),
                 "duration": time.monotonic() - started,
             }
@@ -579,8 +662,11 @@ class DiscoveryService:
         return report
 
     def close(self) -> None:
+        with self.lock:
+            self.closing = True
         self.cancel()
         self.worker.shutdown(wait=True)
+        self.enumeration.close()
         errors = []
         for owner, failure in tuple(self.unreleased_probes.items()):
             try:

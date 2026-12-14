@@ -403,7 +403,7 @@ class ConnectionDialogs:
                     identity_confirmed=False,
                     source_address=current.source_address if transport.currentText() == "tcp" else "",
                 )
-                window.runtime.configure_device(device_id, config)
+                window.runtime.configure_device(device_id, config, expected_record=record)
                 window.refresh()
             except (DeviceError, ValueError) as exc:
                 window._failed(str(exc))

@@ -209,7 +209,9 @@ class Acceptance:
             if self.config.resource.upper() in {r.upper() for r in self.report["enumeration"]}
             else "blocked"
         )
-        identity = self.app.connect(self.device_id, configure_acquisition=False).result(timeout=60)
+        identity = self.app.connect(
+            self.device_id, configure_acquisition=False, allow_auto_record=False
+        ).result(timeout=60)
         self.report["identity"] = jsonable(identity)
         self.report["environment"]["visa"] = str(self.app.visa.manager.visalib)
         self.report["stages"].update(identity="passed", connection="passed")
@@ -587,7 +589,9 @@ class Acceptance:
         assert self.app is not None
         for _ in range(3):
             self.app.sessions.disconnect(self.device_id)
-            identity = self.app.connect(self.device_id, configure_acquisition=False).result(timeout=30)
+            identity = self.app.connect(
+                self.device_id, configure_acquisition=False, allow_auto_record=False
+            ).result(timeout=30)
             actual = self.snapshot()
             if actual != self.initial:
                 raise RuntimeError("Reconnection snapshot mismatch")

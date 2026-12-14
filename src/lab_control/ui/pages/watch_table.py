@@ -152,6 +152,8 @@ class WatchTableModel(QAbstractTableModel):
             return "双击查看记录曲线" if role == Qt.ItemDataRole.ToolTipRole else row.label
         if col == 3:
             value = number_text(reading.value) if reading else "—"
+            if reading and status not in {"正常", "高于上限", "低于下限"}:
+                value = "上次 " + value
             if role == Qt.ItemDataRole.ToolTipRole:
                 return f"{value} {reading.unit}\n双击查看记录曲线" if reading else "双击查看记录曲线"
             return value
@@ -160,6 +162,8 @@ class WatchTableModel(QAbstractTableModel):
         if col in (5, 6):
             v = row.lower if col == 5 else row.upper
             if role == Qt.ItemDataRole.ToolTipRole:
+                if self.hub.row_locked(self.preset):
+                    return "本批次记录期间已锁定阈值"
                 value = "" if v is None else f"{number_text(v)} {row.unit}\n"
                 return f"{value}单击设置{self.columns[col]}，留空可清除"
             if v is None:
@@ -178,6 +182,8 @@ class WatchTableModel(QAbstractTableModel):
         return status
 
     def flags(self, index):
+        if self.hub.row_locked(self.preset):
+            return super().flags(index)
         if not index.isValid():
             return Qt.ItemFlag.ItemIsDropEnabled
         flags = super().flags(index) | Qt.ItemFlag.ItemIsDragEnabled
@@ -186,8 +192,11 @@ class WatchTableModel(QAbstractTableModel):
         return flags
 
     def save_rows(self, rows):
+        if self.hub.row_locked(self.preset):
+            return False
         self.hub.presets.update(self.preset, rows=tuple(rows))
         self.hub.changed.emit()
+        return True
 
     def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
         if role != Qt.ItemDataRole.EditRole or not index.isValid() or index.column() not in (5, 6):
@@ -199,11 +208,10 @@ class WatchTableModel(QAbstractTableModel):
                 rows[index.row()],
                 **{"lower" if index.column() == 5 else "upper": float(text) if text else None},
             )
-            self.save_rows(rows)
+            return self.save_rows(rows)
         except Exception as exc:
             self.hub.ctl.message.emit(f"范围设置失败 · {exc}")
             return False
-        return True
 
     def supportedDropActions(self):
         return Qt.DropAction.MoveAction
@@ -229,8 +237,7 @@ class WatchTableModel(QAbstractTableModel):
             return False
         offset = sum(r.id not in ids for r in self.rows[:at])
         remaining = [r for r in self.rows if r.id not in ids]
-        self.save_rows(remaining[:offset] + moved + remaining[offset:])
-        return True
+        return self.save_rows(remaining[:offset] + moved + remaining[offset:])
 
 
 class PresetTable(QWidget):
@@ -407,6 +414,8 @@ class PresetTable(QWidget):
         alarms = sum(s in {"高于上限", "低于下限"} for s in statuses)
         waiting = sum(s not in {"正常", "高于上限", "低于下限"} for s in statuses)
         parts = [f"共 {len(rows)} 项"]
+        if self.hub.row_locked(self.model.preset):
+            parts.append("本批次已锁定监视量及阈值")
         if alarms:
             parts.append(f'<span style="color:{tk.ERR}">超限 {alarms}</span>')
         if waiting:
@@ -429,6 +438,7 @@ class PresetTable(QWidget):
     def edit_limit(self, index):
         if (
             index.column() in (5, 6)
+            and not self.hub.row_locked(self.model.preset)
             and QApplication.keyboardModifiers() == Qt.KeyboardModifier.NoModifier
             and self.table.state() != QAbstractItemView.State.EditingState
         ):
@@ -472,7 +482,9 @@ class PresetTable(QWidget):
             self.record_status.setToolTip("")
 
         rows = self.selection()
-        self.remove.setEnabled(bool(rows))
+        unlocked = not self.hub.row_locked(self.model.preset)
+        self.add.setEnabled(bool(self.model.preset) and unlocked)
+        self.remove.setEnabled(bool(rows) and unlocked)
         special = len(rows) == 1 and rows[0].source in ("waveform", "phase_noise_capture")
         self.once.setVisible(special)
         if special:

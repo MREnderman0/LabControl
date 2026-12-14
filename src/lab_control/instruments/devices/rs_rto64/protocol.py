@@ -29,7 +29,10 @@ def flag(raw: bytes) -> bool:
 def export_settings(adapter: ScpiAdapter) -> tuple[str, bool]:
     query = adapter.transport.query
     if flag(query("EXP:WAV:MULT?")):
-        raise Unsupported("Multichannel export is active; channel selection cannot be inferred from DATA?")
+        raise Unsupported(
+            "已启用多通道导出（Multichannel export）。无法确认单通道波形来源，"
+            "请核对仪器导出模式后再读取。无需重连，软件未改变导出模式。"
+        )
     fmt = query("FORM?").decode("ascii").strip().upper().replace(" ", "")
     if fmt not in {"ASC", "ASC,0", "ASCII", "ASCII,0", "REAL,32"}:
         raise Unsupported(f"Unqualified RTO waveform transfer format: {fmt}")

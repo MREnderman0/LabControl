@@ -11,6 +11,7 @@ from lab_control.domain.instruments import (
     ApplyResult,
     Capability,
     CapabilitySet,
+    ControlUpdate,
     DeviceCommand,
     DeviceError,
     DeviceIdentity,
@@ -41,6 +42,7 @@ class PowerMeterAdapter:
         self.wavelength_range: Parameter | None = None
         self.capability_error = ""
         self.capability_details: dict[str, Any] = {}
+        self.sensor_identity: tuple[str, str] | None = None
         try:
             self.call(
                 "init",
@@ -80,9 +82,13 @@ class PowerMeterAdapter:
         buffers = [ct.create_string_buffer(256) for _ in range(3)]
         flags = [I16() for _ in range(3)]
         self.call("getSensorInfo", [PTR] * 6, *buffers, *(ct.byref(flag) for flag in flags), channel=True)
-        name, serial, message = (buffer.value.decode("ascii", errors="replace") for buffer in buffers)
-        if not name:
+        name, serial, message = (buffer.value.decode("ascii", errors="replace").strip() for buffer in buffers)
+        if not name or name.upper() in {"NONE", "NO SENSOR"}:
             raise DeviceError("Power meter sensor is absent", "sensor_missing")
+        key = name, serial
+        if self.sensor_identity is not None and key != self.sensor_identity:
+            raise DeviceError("探头已更换，请断开连接并重新核验探头", "sensor_changed")
+        self.sensor_identity = key
         return {
             "model": name,
             "serial": serial,
@@ -101,6 +107,19 @@ class PowerMeterAdapter:
             channel=True,
         )
         return value.value
+
+    def _wavelength(self) -> float:
+        value = self._get_double("getWavelength", True)
+        if not math.isfinite(value) or value <= 0:
+            raise DeviceError("无效的探头波长", "invalid_wavelength")
+        return value
+
+    def _unit(self) -> str:
+        unit = I16()
+        self.call("getPowerUnit", [PTR], ct.byref(unit), channel=True)
+        if unit.value not in {0, 1}:
+            raise DeviceError(f"无法识别功率单位码 {unit.value}", "unknown_unit")
+        return "W" if unit.value == 0 else "dBm"
 
     def capabilities(self) -> CapabilitySet:
         schema = self.capability_schema(self.config)
@@ -188,9 +207,7 @@ class PowerMeterAdapter:
         return CapabilitySet("optical_power_meter", (1,), operations)
 
     def read_status(self) -> DeviceStatus:
-        return DeviceStatus(
-            {"sensor": self.sensor(), "wavelength_nm": self._get_double("getWavelength", True)}
-        )
+        return DeviceStatus({"sensor": self.sensor(), "wavelength_nm": self._wavelength()})
 
     def read_settings(self, operations: tuple[str, ...], channel: int = 1):
         from lab_control.domain.instruments import ParameterReading
@@ -205,7 +222,7 @@ class PowerMeterAdapter:
                 value = (
                     self.sensor()
                     if name == "sensor"
-                    else self._get_double("getWavelength", True)
+                    else self._wavelength()
                     if name == "wavelength"
                     else self.acquire(AcquisitionRequest()).measurements[0].values[0]
                 )
@@ -247,27 +264,50 @@ class PowerMeterAdapter:
                 if command.operation == "unit":
                     value = 0 if value == "W" else 1
                 self.call(name, [dtype], value, channel=True)
+            if command.operation == "wavelength":
+                readings = self.read_settings(("wavelength",))
+                self.sensor()
+                actual = readings[0].value
+                self.configuration["wavelength"] = {"value": actual}
+                # Mirror the TLPMX floating-point readback tolerance. Never
+                # silently replace the measured wavelength with a rounded target.
+                matched = math.isclose(actual, values["value"], rel_tol=0, abs_tol=1e-6)
+                return ApplyResult(
+                    "success" if matched else "partial",
+                    command.operation,
+                    values,
+                    actual,
+                    1,
+                    "" if matched else "PM100D readback_mismatch: 波长读回与请求不一致",
+                    control_update=ControlUpdate(readings),
+                    acknowledged=matched,
+                )
             self.configuration[command.operation] = values
             return ApplyResult("success", command.operation, values, completed_steps=1)
-        except DeviceError as exc:
+        except Exception as exc:
+            self.configuration.pop(command.operation, None)
             return ApplyResult("uncertain", command.operation, values, error=str(exc))
 
     def acquire(self, request: AcquisitionRequest) -> MeasurementBatch:
         request.validate()
         if request.kind != "scalar" or request.channels != (1,):
             raise Unsupported("PM100D supports one scalar sensor channel")
-        self.sensor()
         if self.identity is None:
             raise DeviceError("Identify device first", "identity_required")
-        unit = I16()
-        self.call("getPowerUnit", [PTR], ct.byref(unit), channel=True)
+        sensor = self.sensor()
+        wavelength, unit = self._wavelength(), self._unit()
         value = self._get_double("measPower")
         if not math.isfinite(value) or abs(value) >= 1e37:
             raise DeviceError("Power sensor reading is overrange/non-finite", "overload")
+        self.sensor()
+        if self._unit() != unit or self._wavelength() != wavelength:
+            raise DeviceError("采样期间单位或波长变化，已丢弃该帧", "configuration_changed")
+        self.configuration["wavelength"] = {"value": wavelength}
         return MeasurementBatch(
             self.identity,
-            (Measurement("power", "W" if unit.value == 0 else "dBm", [value]),),
-            dict(self.configuration),
+            (Measurement("power", unit, [value]),),
+            {**self.configuration, "sensor": sensor, "unit": {"value": unit}},
+            validation="full",
         )
 
     def close(self) -> None:

@@ -109,7 +109,7 @@ def preflight(resource, serial, *, workspace=False, verify_four_slot=False):
             if len(items) != 1 or items[0]["reason"] != "identified":
                 raise DeviceError("只读项目扫描未核验单一资产")
             device_id = items[0]["device_id"]
-            first = runtime.connect(device_id, configure_acquisition=False).result()
+            first = runtime.connect(device_id, configure_acquisition=False, allow_auto_record=False).result()
             if first != api_identity:
                 raise DeviceError("会话身份与只读预检不一致")
             stages[stage] = {
@@ -118,7 +118,7 @@ def preflight(resource, serial, *, workspace=False, verify_four_slot=False):
             }
             stage = "reconnection"
             runtime.sessions.disconnect(device_id)
-            second = runtime.connect(device_id, configure_acquisition=False).result()
+            second = runtime.connect(device_id, configure_acquisition=False, allow_auto_record=False).result()
             if second != first:
                 raise DeviceError("重连后身份不一致")
             stages[stage] = {"state": "passed", "reason": "断开后重新建立只读身份会话；不代表三槽控制重连"}

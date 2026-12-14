@@ -2,6 +2,7 @@
 
 import json
 
+from lab_control.application.monitor_timing import workspace_timing
 from lab_control.domain.instruments import AcquisitionRequest, DeviceError
 
 
@@ -21,6 +22,10 @@ def load_devices(repository):
         return {}
 
 
+def automatic_task_id(session, revision):
+    return f"gui-auto-{session.session_id}-{revision}"
+
+
 def start_recording(runtime, device_id, adapter):
     if runtime.record_on_connect.get(device_id) != adapter:
         return
@@ -33,6 +38,7 @@ def start_recording(runtime, device_id, adapter):
         with runtime.sessions.lock:
             if runtime.sessions.sessions.get(device_id) is session:
                 session.last_error = message
+                session.auto_record_error = message
         runtime.sessions.audit.try_record("record_on_connect_failed", device_id=device_id, error=message)
         runtime.sessions.emit("error", device_id, error=message)
 
@@ -43,30 +49,43 @@ def start_recording(runtime, device_id, adapter):
             failed(exc)
 
     try:
-        state = runtime.monitoring.snapshots().get(device_id, {})
+        state = runtime.monitoring.snapshots(only_device=device_id).get(device_id, {})
         if state.get("recording"):
             return
         if state.get("running"):
             future = runtime.monitoring.set_recording(device_id, True, background=True)
         else:
             caps = runtime.sessions.capability_snapshot(device_id)
-            channels = tuple(caps.details.get("acquisition_channels", ())) if caps else ()
-            if not channels or caps.stale:
+            if not caps or caps.stale:
                 raise DeviceError("没有已核验的采集通道", "acquisition_unavailable")
-            timing = runtime.repository.load_workspace(f"monitor-timing/general/{device_id}", {})
+            policy = getattr(runtime, "auto_record_policies", {}).get(device_id)
+            if policy:
+                from lab_control.instruments.registry import DEVICE_DEFINITIONS
+
+                make_request = DEVICE_DEFINITIONS[adapter].auto_record_plan
+                if not make_request:
+                    raise DeviceError("此型号缺少自动记录策略", "acquisition_unavailable")
+                request = make_request(runtime, device_id, session, caps, policy)
+            else:
+                channels = tuple(caps.details.get("acquisition_channels", ()))
+                if not channels:
+                    raise DeviceError("没有已核验的采集通道", "acquisition_unavailable")
+                request = AcquisitionRequest(
+                    channels=channels, confirmed=True, allow_setup=False, prepare_session=True
+                )
+            timing = workspace_timing(
+                runtime, device_id, "general", {"adapterId": adapter}, state, fallback=0.5
+            )
             future = runtime.monitoring.start(
                 device_id,
-                (
-                    AcquisitionRequest(
-                        channels=channels, confirmed=True, allow_setup=False, prepare_session=True
-                    ),
-                ),
-                interval=timing.get("interval", 0.5),
-                cadence=timing.get("cadence", "interval"),
-                record_interval=timing.get("record_interval"),
-                csv_interval=timing.get("csv_interval", 5),
+                (request,),
+                **timing,
                 recording=True,
                 background=True,
+            )
+            # The pending ID follows only this auto-start, never a later manual run.
+            runtime.monitoring.tasks[device_id].auto_record_id = automatic_task_id(
+                session, runtime.monitoring.stop_revision(device_id)
             )
         if future is not None:
             future.add_done_callback(finished)

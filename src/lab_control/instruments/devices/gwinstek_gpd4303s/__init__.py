@@ -20,4 +20,5 @@ DEFINITION = DeviceDefinition(
     offline_processing=ProcessingProfile("scalar"),
     deployment_components=("rs-visa", "ftdi-vcp"),
     serial_driver_managed=True,
+    discovery_enumeration_only=True,
 )

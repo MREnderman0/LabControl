@@ -124,7 +124,7 @@ def verify(
 
         app.sessions.factory = factory
         device = app.add(config)
-        identity = app.connect(device, configure_acquisition=False).result(50)
+        identity = app.connect(device, configure_acquisition=False, allow_auto_record=False).result(50)
         report["identity"] = jsonable(identity)
         report["model"] = f"K+K {identity.model}"
         snapshot = app.sessions.capability_snapshot(device)
@@ -254,7 +254,7 @@ def verify(
         # session is absent. This intentional gap is not an acquisition failure.
         checking_stream = False
         app.sessions.disconnect(device)
-        finish(app.connect(device, configure_acquisition=False))
+        finish(app.connect(device, configure_acquisition=False, allow_auto_record=False))
         controller.poll()
         page.select_device(device)
         page.start()

@@ -56,7 +56,7 @@ $resource = "TCPIP0::192.0.2.10::inst0::INSTR"
 
 预期：厂家、型号、序列号/可信度与面板一致；未发送复位、输出或采集启动命令；报告路径在控制台显示。无序列号（例如 3458A）保持型号级身份。53100A 本机空闲连接使用独立 USB 描述符读回，外部 TSERVE 要求 show serial；不能用自定义服务标题伪装硬件确认。
 
-每次真实进程退出会释放软件连接，但不宣称关闭输出。只读 test 保存身份、能力、状态及硬件未验收标记。失败的 test/set/acquire/stream 也保存错误报告。
+只读检查和未加 `--write` 的参数预览跳过采集初始化与本机自动记录，退出时仅关闭本地句柄，不发送面板控制释放命令。身份识别前必须切换远程控制的型号会返回 `readonly_unavailable`。只读 test 保存身份、能力、状态及硬件未验收标记。失败的 test/set/acquire/stream 也保存错误报告。若清理又失败，报告保留原错误并列出 `cleanup_errors`，设备最终状态标记为未知。
 
 ## 4. 设置与输出测试
 
@@ -90,7 +90,9 @@ output 示例适用于有该能力的型号；GPD 整机使用 all_outputs。输
 .venv-dev\Scripts\lab-control-cli.exe --config $cfg --resource $resource stream --kind scalar --count 10 --interval 0.5
 ```
 
-按目标类型选择其中一条，不把 spectrum 请求发给示波器。Pico 使用 [examples/pico.py](../../examples/pico.py) 先配置通道。CLI 每次独立连接，SDK 中仅缓存的通道配置不能依赖上一次 CLI 调用；需要多步骤在同一个 Python 示例会话完成。
+主动 `acquire`、`stream` 及 `scan-stress` 中明确指定的采集目标可按型号要求准备传输格式和采集模式，以便稳定解析数据。需要确认的采集应先传入 `--confirm`。主动采集或确认写入后，软件可在退出时发送释放控制命令，不保证输出关闭。连续采集报告以 `complete` 标识采样完整性，另列 `recording_status`、`analysis_state`、已提交帧数、缺口及通道过载次数。数据不完整时保留路径并返回退出码 2。
+
+按目标类型选择其中一条，不把 spectrum 请求发给示波器。Pico 使用 [examples/pico.py](../../examples/pico.py) 先配置通道。CLI 每次独立连接，SDK 中仅缓存的通道配置不能依赖上一次 CLI 调用。需要多步骤时在同一个 Python 示例会话完成。
 
 台式示波器读取的是当前整条波形，points 不保证裁成该点数；DS1202Z-E 当前导出 NORM 屏幕点。多通道按顺序读取，运行状态可能跨帧，应先完成单次采集。应用 repeated stream 与 Pico/TSERVE 批次间均可能有空隙，本版不承诺无间隙无限流或硬件同步时间戳。
 

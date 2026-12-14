@@ -74,6 +74,20 @@ class SessionOperations:
                     # second read. Transport/parser failures never enter this path.
                     batch = session.adapter.acquire(request)
             except Exception as exc:
+                if getattr(exc, "code", "") == "recovery_initialization_failed":
+                    with manager.lock:
+                        session.acquisition_setup_failure = str(exc)
+                        session.acquisition_setup_enabled = False
+                        session.connection_error_code = "recovery_initialization_failed"
+                        session.acquisition_preparation = deepcopy(
+                            getattr(session.adapter, "acquisition_preparation", {})
+                        )
+                    manager.audit.try_record(
+                        "acquisition_prepared",
+                        device_id=session.device_id,
+                        result=session.acquisition_preparation,
+                        error=str(exc),
+                    )
                 manager.audit.try_record(
                     "acquisition_transition_timing"
                     if getattr(exc, "code", "")
@@ -185,7 +199,10 @@ class SessionOperations:
                 result = adapter.read_settings(tuple(operations), channel)
                 # Model-owned caches may now imply different channel ranges/permissions.
                 # Publish only actual changes, without extra I/O or identical audit snapshots.
-                if callable(getattr(adapter, "capabilities_for_channel", None)):
+                if callable(getattr(adapter, "capabilities_for_channel", None)) or (
+                    session.capability_snapshot
+                    and session.capability_snapshot.details.get("acquisition_waiting")
+                ):
                     manager._refresh_capabilities(session, query=False, changed_only=True)
                 manager._cache_readings(session, result)
             elif operation == "apply":
@@ -393,3 +410,17 @@ class SessionOperations:
                     session.state = "busy" if session.monitoring else "connected"
             if not quiet:
                 manager.emit("task_finished", device_id)
+            if (
+                not quiet
+                and operation in {"status", "read_settings", "identify"}
+                and session.state == "degraded"
+                and session.connection_error_code
+                in {"timeout", "connection_failed", "disconnected", "device_not_present"}
+            ):
+                manager.emit(
+                    "idle_read_disconnected",
+                    device_id,
+                    session_id=session.session_id,
+                    code=session.connection_error_code,
+                    error=session.last_error,
+                )

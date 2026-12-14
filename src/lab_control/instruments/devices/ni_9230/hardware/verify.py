@@ -91,7 +91,9 @@ def run(serial, channels):
             device = record["id"] if record else app.add(config)
             report["device_id"] = device
             for stage in ("connection", "reconnection"):
-                identity = app.connect(device, configure_acquisition=False).result(timeout=65)
+                identity = app.connect(device, configure_acquisition=False, allow_auto_record=False).result(
+                    timeout=65
+                )
                 if (identity.model, identity.serial) != (MODEL, serial):
                     raise DeviceError("Asset identity mismatch", "identity_conflict")
                 stages[stage] = stages["identity"] = "passed"

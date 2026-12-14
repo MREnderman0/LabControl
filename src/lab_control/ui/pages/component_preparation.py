@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from lab_control.application.config import ConnectionConfig
-from lab_control.deployment.catalog import default_components, load_manifest, required_components, user_cache
+from lab_control.deployment.catalog import load_manifest, recommended_components, user_cache
 from lab_control.deployment.environment import inspect_environment
 from lab_control.deployment.materials import (
     check_file,
@@ -81,7 +81,7 @@ class ComponentPreparationPanel(QWidget):
         self.signals.installer.connect(self.open_verified_installer)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.status = QLabel("公共驱动和工具已勾选，可按接口调整。勾选所需型号，再点击“准备所选组件”。")
+        self.status = QLabel("按实际接口勾选组件。GPIB 与串口驱动请按控制器型号选用。")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.device_choice = WorkspaceComboBox()
@@ -104,8 +104,7 @@ class ComponentPreparationPanel(QWidget):
         self.table.setMinimumHeight(140)
         self.rows = {}
         configs = configured_devices(runtime)
-        recommended = required_components(configs)
-        selected = set(default_components(manifest))
+        selected, recommended = recommended_components(manifest, configs)
         parents = {}
         for scope, title in (("common", "公共运行库和接口工具"), ("model", "型号专用组件")):
             group = QTreeWidgetItem(self.table, [title])
@@ -127,7 +126,8 @@ class ComponentPreparationPanel(QWidget):
                 [
                     c["name"],
                     c["version"] or "待核实",
-                    "已登记设备推荐" if key in recommended and c["scope"] == "model" else "未准备",
+                    ("已登记设备推荐" if key in recommended else "未准备")
+                    + (" · 需手动获取或核实" if not (c.get("size") and c.get("sha256")) else ""),
                 ],
             )
             row.setData(0, Qt.ItemDataRole.UserRole, key)
@@ -152,11 +152,28 @@ class ComponentPreparationPanel(QWidget):
         self.cancel_button.setEnabled(False)
         self.install_button.setEnabled(False)
         self.prepare_button.clicked.connect(self.prepare)
-        self.cancel_button.clicked.connect(self.cancel_event.set)
+        self.cancel_button.clicked.connect(self.cancel_preparation)
         self.install_button.clicked.connect(self.install)
         self.recheck_button.clicked.connect(self.recheck)
         self.table.currentItemChanged.connect(self.show_details)
         self.table.itemChanged.connect(self.selection_changed)
+        self.selection_status()
+
+    def cancel_preparation(self):
+        self.cancel_event.set()
+        self.cancel_button.setEnabled(False)
+        self.status.setText("正在取消，将停止后续组件准备…")
+
+    def selection_status(self):
+        if self.busy() or self.installing:
+            return
+        components = [self.catalog[key] for key in self.selected()]
+        total = sum(c.get("size") or 0 for c in components)
+        manual = sum(not (c.get("size") and c.get("sha256")) for c in components)
+        self.status.setText(
+            f"已选 {len(components)} 项，已知大小 {total / 1048576:.1f} MiB，需手动核实 {manual} 项。"
+            "请按实际控制器选用 GPIB 和串口驱动。"
+        )
 
     def selected(self):
         return [key for key, row in self.rows.items() if row.checkState(0) == Qt.CheckState.Checked]
@@ -165,6 +182,10 @@ class ComponentPreparationPanel(QWidget):
         if index <= 0:
             return
         for component in component_closure(self.device_choice.itemData(index) or []):
+            if any(component["id"] in group.get("members", ()) for group in self.catalog.values()):
+                self.table.setCurrentItem(self.rows[component["id"]])
+                self.status.setText("请按实际控制器手动勾选相应驱动，备选套件不会同时下载。")
+                continue
             self.rows[component["id"]].setCheckState(0, Qt.CheckState.Checked)
 
     def selection_changed(self, row, column):
@@ -179,6 +200,7 @@ class ComponentPreparationPanel(QWidget):
                 for other, component in self.catalog.items():
                     if key in component.get("dependencies", []):
                         self.rows[other].setCheckState(0, Qt.CheckState.Unchecked)
+        self.selection_status()
         self.show_details()
 
     def current_id(self):
@@ -258,7 +280,9 @@ class ComponentPreparationPanel(QWidget):
                 for key in okay.intersection(closure):
                     self.signals.progress.emit({"id": key, "state": "detected"})
                 needed = [key for key in closure if key not in okay]
-                if not needed and not self.cancel_event.is_set():
+                if self.cancel_event.is_set():
+                    result = {"passed": False, "state": "cancelled", "message": "已取消准备"}
+                elif not needed:
                     result = {"passed": True, "state": "complete", "items": []}
                 else:
                     result = self.preparer(
@@ -266,6 +290,8 @@ class ComponentPreparationPanel(QWidget):
                     )
             except Exception as exc:
                 result = {"passed": False, "state": "error", "error": str(exc)}
+            if self.cancel_event.is_set():
+                result.update(passed=False, state="cancelled", message="已取消准备，已完成的材料保留。")
             self.signals.finished.emit(result)
 
         self.future = self.worker.submit(work)

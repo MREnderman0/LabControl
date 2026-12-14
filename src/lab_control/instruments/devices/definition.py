@@ -66,6 +66,8 @@ class DeviceDefinition:
     channel_capability_schema: Callable[[ConnectionConfig, int], CapabilitySet] | None = None
     discovery_factory: Callable[[], Any] | None = None
     identity_requires_adapter: bool = False
+    # Identity handshake itself changes the instrument's panel/control mode.
+    discovery_enumeration_only: bool = False
     discovery_identity: Callable[[Any, ConnectionConfig], DeviceIdentity] | None = None
     # Pure match against a shared protocol's configuration payload. The registered
     # model then performs its own exact, read-only identity verification.
@@ -112,6 +114,8 @@ class DeviceDefinition:
     manual_connection_label: str = ""
     manual_connection_note: str = ""
     manual_usb_id: tuple[int, int] | None = None
+    bound_usb_instance: str = ""
+    auto_record_plan: Callable[..., Any] | None = None
     # For these actions a direct manual click provides confirmation; automation still requires authority.
     direct_click_operations: tuple[str, ...] = ()
     # Data-source keys verified to accept a channel subset in one acquisition.
@@ -145,6 +149,8 @@ class DeviceDefinition:
     advertised_socket_port: Callable[[str, Callable[[str, str], bytes]], int | None] | None = None
 
     def matches_manual_port(self, descriptor: dict[str, Any]) -> bool:
+        if self.bound_usb_instance:
+            return str(descriptor.get("usb_instance_id") or "").upper() == self.bound_usb_instance.upper()
         return self.manual_usb_id is None or self.manual_usb_id == (
             descriptor.get("vid"),
             descriptor.get("pid"),

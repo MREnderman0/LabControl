@@ -96,6 +96,7 @@ def start_frame(service, ctx, client, grant, device, spec):
         raise ValidationError("未知保存目标")
     export_root = service.repository.data_root
     folder = directory(spec["directory"], export_root) if destination == "labcontrol" else None
+    session = service._connected_session(device)
     caps = service.get_capabilities(client, grant, device)
     advertised: dict = next((s for s in caps["data_sources"] if s["key"] == spec["source"]), {})
     if (
@@ -104,7 +105,6 @@ def start_frame(service, ctx, client, grant, device, spec):
         or caps["snapshot"]["stale"]
     ):
         raise ValidationError("所选通道、数据源或保存模式不可用")
-    session = service.runtime.sessions.sessions[device]
     source = next(s for s in data_sources(session.config) if s.key == spec["source"])
     definition = DEVICE_DEFINITIONS[session.config.adapter]
     acquisition = source.request((channel,), initiate=definition.acquisition_initiate_default, confirmed=True)
@@ -138,12 +138,7 @@ def start_frame(service, ctx, client, grant, device, spec):
         folder.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=folder):
             pass
-    if service._scope_waveform(device, acquisition):
-        read = service._single_read(client, grant, device, acquisition, cancel, guard)
-    else:
-        read = service.runtime.sessions.submit(
-            device, "observe" if source.kind == "status" else "acquire", acquisition, before_io=guard
-        )
+    read = service._submit_frame(ctx, client, grant, device, session, acquisition, guard)
 
     def save():
         batch = immutable_batch(read.result())

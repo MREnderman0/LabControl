@@ -1,7 +1,12 @@
 """Offline processing tests never instantiate instrument transports."""
 
 import csv
+import json
+import os
+import shutil
+import sqlite3
 import threading
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -9,14 +14,15 @@ import numpy as np
 import pytest
 
 from lab_control.application.processing import ProcessingService
-from lab_control.domain.instruments import DeviceIdentity, Measurement, MeasurementBatch
+from lab_control.domain.instruments import DeviceIdentity, Measurement, MeasurementBatch, Quality
 from lab_control.instruments.registry import DEVICE_DEFINITIONS
 from lab_control.storage import processing
+from lab_control.storage.analysis import export_analysis
 from lab_control.storage.layout import atomic_json
 from lab_control.storage.paths import BatchSaveContext, SaveContext
 from lab_control.storage.processing import ProcessingCancelled, current_result, process_device, result_home
 from lab_control.storage.processing_results import ResultReader
-from lab_control.storage.recording import SegmentWriter
+from lab_control.storage.recording import SegmentWriter, convert_csv, read_frames
 from lab_control.storage.recording_catalog import read_device, scan_recordings
 from lab_control.storage.repository import Repository
 
@@ -65,6 +71,155 @@ def processed(context):
     device = read_device(context.folder)
     folder = context.batch.folder if context.batch else context.folder
     return process_device(device, folder, threading.Event())
+
+
+@pytest.mark.parametrize("damage", ["nan", "finite", "axis", "identity", "archive"])
+def test_processing_and_offline_export_share_raw_payload_validation(tmp_path, damage):
+    if damage in {"identity", "archive"}:
+        c = SaveContext(
+            tmp_path / "source", "general", "single_frame", identity=IDENTITY, adapter_id="joinwit.jw8105"
+        )
+        with closing(Repository(tmp_path / "repo")) as repo:
+            repo.export(frame(), context=c)
+        if damage == "identity":
+            path = c.raw_folder / "recording.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["identity"]["serial"] = "DIFFERENT"
+            atomic_json(path, data)
+        else:
+            path = c.raw_folder / "samples.npz"
+            with np.load(path, allow_pickle=False) as arrays:
+                payload = dict(arrays)
+            np.savez_compressed(path, **{**payload, "values_0": np.array([999.99])})
+    else:
+        sample = Measurement("waveform", "V", [1.0, 2.0], axis=[0.0, 0.1], axis_unit="s")
+        c = capture(tmp_path / "source", [frame(measurements=[sample])], adapter="rs.rtm3004")
+        with closing(sqlite3.connect(c.raw_folder / "segment-00001.sqlite3")) as db, db:
+            if damage == "axis":
+                db.execute("UPDATE samples SET axis=NULL")
+            else:
+                data = np.array([np.nan if damage == "nan" else 999.99, 2.0])
+                db.execute("UPDATE samples SET data=?", (data.tobytes(),))
+    for operation in (lambda: processed(c), lambda: export_analysis(c.folder, tmp_path / "rebuilt")):
+        with pytest.raises(ValueError, match="设备身份|载荷|无效测量值"):
+            operation()
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_batch_member_loss_is_visible_in_catalog_and_job(tmp_path, mismatch, qapp):
+    batch = BatchSaveContext(tmp_path / "source")
+    capture(batch.root, batch=batch)
+    second = capture(batch.root, batch=batch)
+    if mismatch:
+        path = second.raw_folder / "recording.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        atomic_json(path, {**data, "run_id": "incorrect"})
+    else:
+        second.folder.rename(tmp_path / "isolated")
+    (entry,) = scan_recordings((batch.root,))
+    assert len(entry.devices) == 2 and sum(bool(device.error) for device in entry.devices) == 1
+    with closing(Repository(tmp_path / "repo")) as repo, closing(ProcessingService(repo)) as service:
+        results = service.process(entry).result(20)
+        assert len(results) == 2 and sum(bool(r["error"]) for r in results) == 1
+        job = service.snapshot()[entry.key]
+        assert job["expected"] == 2 and job["succeeded"] == 1
+        assert job["failed"] == int(mismatch) and job["missing"] == int(not mismatch)
+
+
+@pytest.mark.parametrize("damage", ["lost_channel", "short_csv", "same_size_csv"])
+def test_damaged_outputs_are_rebuilt_without_overwriting_old_results(tmp_path, damage):
+    both = [Measurement("power", "dBm", [-2], 1), Measurement("power", "dBm", [-3], 2)]
+    source = capture(tmp_path, [frame(i, measurements=both) for i in range(3)])
+    old = processed(source)
+    csv_path = old / "数据_00001.csv"
+    original = csv_path.read_bytes()
+    if damage == "lost_channel":
+        with closing(sqlite3.connect(old / "data.sqlite3")) as db:
+            db.execute("DELETE FROM samples WHERE seq=1 AND idx=1")
+            db.commit()
+    else:
+        csv_path.write_bytes(original[:8] if damage == "short_csv" else original.replace(b"-2", b"-9", 1))
+        assert csv_path.read_bytes() != original
+    rebuilt = processed(source)
+    assert rebuilt != old and old.is_dir()
+    assert len(ResultReader(rebuilt).frame(1)["measurements"]) == 2
+    assert (rebuilt / csv_path.name).read_bytes() == original
+    assert processed(source) == rebuilt
+
+
+def test_raw_config_checksum_rejected_on_read_export_and_processing(tmp_path):
+    context = capture(tmp_path)
+    path = sorted(context.raw_folder.glob("segment-*.sqlite3"))[1]
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("UPDATE configs SET document=replace(document, ?, ?)", ('"range":1', '"range":9'))
+        db.commit()
+    with pytest.raises(ValueError, match="配置校验"):
+        list(read_frames(path))
+    with pytest.raises(ValueError, match="配置校验"):
+        processed(context)
+    with pytest.raises(ValueError, match="配置校验"):
+        export_analysis(context.folder, tmp_path / "offline")
+
+
+def test_history_and_export_share_gap_and_overload_evidence(tmp_path):
+    gap = {"id": "gap-1", "started_at": frame(1).timestamp, "resumed_at": frame(2).timestamp}
+    overloaded = Measurement(
+        "power", "dBm", [], 2, quality=Quality.OVERLOAD, metadata={"display_value": "OVER"}
+    )
+    source = capture(
+        tmp_path,
+        [
+            frame(),
+            frame(
+                2, measurements=[*frame().measurements, overloaded], configuration={"_acquisition_gap": gap}
+            ),
+        ],
+    )
+    (source.raw_folder / "acquisition-events.jsonl").write_text(
+        "".join(
+            json.dumps({"event": event, **gap}) + "\n"
+            for event in ("acquisition_interrupted", "acquisition_resumed")
+        ),
+        encoding="utf-8",
+    )
+    (entry,) = scan_recordings((source.root,))
+    assert "1 次采集缺口" in entry.devices[0].warning
+    saved = processing.read_json(processed(source) / "result.json")
+    assert saved["state"] == "complete" and not saved["complete"]
+    assert saved["capture_integrity"]["gap_count"] == 1
+    assert saved["capture_integrity"]["overload_counts"] == {"2": 1}
+    assert "1 次采集缺口" in saved["warning"] and "过载" in saved["warning"]
+    target = export_analysis(source.folder, tmp_path / "offline")
+    assert saved["warning"] in (target / "记录说明.txt").read_text(encoding="utf-8-sig")
+
+
+def test_unfinished_csv_tail_is_reported_and_reexported_into_new_folder(service, tmp_path):
+    source = capture(tmp_path / "raw")
+    (source.raw_folder / "summary.json").unlink()
+    assert convert_csv(source.folder)["converted"] == 3
+    csv_path = source.folder / "数据_00001.csv"
+    original = b"".join(csv_path.read_bytes().splitlines(keepends=True)[:-1])
+    csv_path.write_bytes(original)
+    (entry,) = scan_recordings((source.root,))
+    assert "缺少采集摘要" in entry.devices[0].warning
+    saved = processing.read_json(processed(source) / "result.json")
+    assert "原 CSV 有 2 行" in saved["warning"] and not saved["complete"]
+    with pytest.raises(ValueError, match="目录外"):
+        service.export_csv(entry, 0, source.folder)
+    result = service.export_csv(entry, 0, tmp_path).result(10)
+    target = Path(result["exported"])
+    assert saved["warning"] == result["warning"]
+    assert len((target / csv_path.name).read_bytes().splitlines()) == 4
+    assert csv_path.read_bytes() == original and not (source.raw_folder / "summary.json").exists()
+
+
+def test_empty_processing_succeeds_but_capture_is_incomplete(tmp_path):
+    source = capture(tmp_path, [])
+    saved = processing.read_json(processed(source) / "result.json")
+    assert saved["state"] == "complete" and not saved["complete"]
+    assert "无有效帧" in saved["warning"]
+    target = export_analysis(source.folder, tmp_path / "offline")
+    assert "无有效帧" in (target / "记录说明.txt").read_text(encoding="utf-8-sig")
 
 
 @pytest.fixture
@@ -494,8 +649,6 @@ def test_cross_volume_move_checks_copy_and_recovers_failures(service, tmp_path, 
 
 
 def test_finalized_wal_is_read_on_copy_without_modifying_sources(tmp_path):
-    import shutil
-
     context = capture(tmp_path, [frame(0)])
     segment = next(context.raw_folder.glob("*.sqlite3"))
     # Keep a writer alive only to create a realistic committed WAL fixture;
@@ -513,6 +666,89 @@ def test_finalized_wal_is_read_on_copy_without_modifying_sources(tmp_path):
         assert not Path(str(segment) + "-shm").exists()
     finally:
         live.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows sharing modes protect unfinished WAL recovery")
+def test_unfinished_wal_copy_recovers_last_frame_and_never_modifies_original(tmp_path, service):
+    context = capture(tmp_path / "offline", [frame(0)])
+    (context.raw_folder / "summary.json").unlink()
+    assert convert_csv(context.folder)["converted"] == 1
+    live = SegmentWriter(tmp_path / "live")
+    try:
+        live.append(1, frame(0))
+        live.append(2, frame(1))
+        segment = Path(live.paths[0])
+        for suffix in ("", "-wal", "-shm"):
+            path = Path(str(segment) + suffix)
+            shutil.copyfile(path, context.raw_folder / path.name)
+    finally:
+        live.close()
+
+    def snapshot():
+        return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in context.folder.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    (entry,) = scan_recordings((context.root,))
+    with pytest.raises(ValueError, match="未正常收尾"):
+        service.check_idle(entry)
+    result = service.export_csv(entry, 0, tmp_path).result(10)
+    assert "原始 2 帧" in result["warning"] and "原 CSV 有 1 行" in result["warning"]
+    assert len((Path(result["exported"]) / "数据_00001.csv").read_bytes().splitlines()) == 3
+    assert snapshot() == before
+    saved = processing.read_json(processed(context) / "result.json")
+    assert saved["frames"] == 2 and not saved["complete"]
+    assert all((p.stat().st_mtime_ns, p.read_bytes()) == value for p, value in before.items())
+
+
+def test_active_unsummarized_writer_is_never_treated_as_offline(tmp_path, service):
+    context = capture(tmp_path / "active", [])
+    (context.raw_folder / "summary.json").unlink()
+    live = SegmentWriter(context.raw_folder)
+    try:
+        live.append(1, frame())
+        target = tmp_path / "blocked"
+        with pytest.raises(ValueError, match="活动写入"):
+            export_analysis(context.folder, target)
+        assert not target.exists()
+        (entry,) = scan_recordings((context.root,))
+        with pytest.raises(ValueError, match="活动写入"):
+            service.export_csv(entry, 0, tmp_path)
+        with pytest.raises(ValueError, match="活动写入"):
+            processed(context)
+        live.append(2, frame(1))
+    finally:
+        live.close()
+    assert len(list(read_frames(Path(live.paths[0])))) == 2
+
+
+def test_orphan_shm_never_creates_source_wal(tmp_path):
+    context = capture(tmp_path, [frame()])
+    (context.raw_folder / "summary.json").unlink()
+    segment = next(context.raw_folder.glob("*.sqlite3"))
+    shm = Path(str(segment) + "-shm")
+    data = b"\x00" * 32768
+    shm.write_bytes(data)
+    export_analysis(context.folder, tmp_path / "export")
+    assert shm.read_bytes() == data and not Path(str(segment) + "-wal").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows sharing modes protect unfinished WAL recovery")
+def test_unfinished_wal_recovery_rejects_changes_before_publication(tmp_path):
+    context = capture(tmp_path / "changed", [])
+    (context.raw_folder / "summary.json").unlink()
+    live = SegmentWriter(context.raw_folder)
+    try:
+        live.append(1, frame())
+        live.append(2, frame(1))
+        copy = tmp_path / "copy"
+        shutil.copytree(context.folder, copy)
+    finally:
+        live.close()
+    frames = processing.iter_source_frames(read_device(copy))
+    assert next(frames)["sequence"] == 1
+    (copy / "_raw" / "acquisition-events.jsonl").write_text("{}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="发生变化"):
+        list(frames)
 
 
 def test_corrupt_batch_member_and_child_root_stay_in_whole_batch(tmp_path):

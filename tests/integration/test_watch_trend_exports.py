@@ -92,9 +92,11 @@ def test_historical_batch_remains_selected_when_recording_finishes(qtbot, tmp_pa
     hub = SimpleNamespace(ctl=ctl, recordings={preset.id: run}, presets={preset.id: preset})
     dialog = WatchTrendDialog(hub, preset.id, row, None)
     qtbot.addWidget(dialog)
+    qtbot.waitUntil(lambda: dialog.batches.count() == 2)
     dialog.batches.setCurrentIndex(next(i for i in range(2) if dialog.batches.itemData(i) == older))
     run.accepting = False
     run.done.set()
     dialog.refresh()
+    qtbot.waitUntil(lambda: dialog.scan is None and dialog.batch_state[-1] is True)
     assert dialog.batches.currentData() == older
     dialog.close()

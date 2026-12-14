@@ -94,6 +94,43 @@ def connected(tmp_path):
         yield app, key, wire
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_verified_tcpip_warning_routes_once_before_setup(tmp_path, changed):
+    from dataclasses import asdict
+
+    from lab_control.domain.instruments import DeviceIdentity
+
+    class LXI(Scope):
+        def query(self, command):
+            if command == MEMORY_QUERIES["mode"]:
+                return b"WARNING : CURRENT REMOTE CONTROL INTERFACE IS TCPIP"
+            return super().query(command)
+
+    class VICP(Scope):
+        def query(self, command):
+            if changed and command == "*IDN?":
+                return b"LECROY,WAVERUNNER9404M,TEST2,9.2.0"
+            return super().query(command)
+
+    cfg = ConnectionConfig("TCPIP0::192.0.2.1::inst0::INSTR", "lecroy.9404m", "visa", expected_serial="TEST")
+    original, alt = LXI(), VICP()
+    with ApplicationRuntime(root=tmp_path, hardware=False) as app:
+        app.sessions.factory = lambda c: build_scpi_adapter(c, original if c.transport == "visa" else alt)
+        prior = DeviceIdentity("LECROY", "WAVERUNNER9404M", "TEST", "9.2.0")
+        future = app.sessions.connect(
+            "scope", cfg, previous_identity=asdict(prior), auto_route=True, configure_acquisition=False
+        )
+        if changed:
+            with pytest.raises(DeviceError):
+                future.result(5)
+            assert alt.closed and not app.leases.owns_resources("scope")
+        else:
+            assert future.result(5).serial == "TEST"
+            assert app.sessions.sessions["scope"].config.resource == "vicp://192.0.2.1:1861"
+        assert original.closed
+        assert not any(cmd.startswith("CFMT ") for cmd in original.history + alt.history)
+
+
 def test_readonly_connection_does_not_prepare_and_explicit_connection_prepares(connected):
     app, key, wire = connected
     assert wire.history[0] == "*IDN?" and all("?" in q for q in wire.history)

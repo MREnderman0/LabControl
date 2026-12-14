@@ -41,7 +41,12 @@ def render() -> str:
         if c.get("members"):
             lines += ["接口分组，展开后选择具体驱动：" + "、".join(c["members"]), ""]
             continue
-        lines += ["公共组件（默认勾选）。" if c["scope"] == "common" else "型号专用组件（按需勾选）。", ""]
+        lines += [
+            "公共组件（按实际接口推荐，可手动调整）。"
+            if c["scope"] == "common"
+            else "型号专用组件（按需勾选）。",
+            "",
+        ]
         if c.get("manual_steps"):
             lines += [c["manual_steps"], ""]
         for i, s in enumerate(sources(c), 1):

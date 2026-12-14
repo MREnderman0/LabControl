@@ -43,6 +43,10 @@ ERRORS = {
     "cleanup_failed": "释放设备资源失败，请检查连接状态",
     "task_busy": "设备正忙，请等待当前任务完成",
     "scan_busy": "正在扫描，请等待当前扫描完成",
+    "enumeration_timeout": "部分来源枚举超时，其余扫描结果仍可使用",
+    "enumeration_busy": "上一轮枚举尚未结束，已跳过该来源",
+    "device_not_present": "系统尚未枚举到已配置的设备，等待接入",
+    "remote_interface_mismatch": "当前远程接口不匹配，请核对仪器接口与连接协议",
     "maintenance_busy": "设备正在使用，请结束采集或连接后再维护",
     "parse_error": "无法解析仪器返回的数据，请检查型号和通信设置",
     "readback_mismatch": "仪器读回值与设置不符，请核对当前参数",
@@ -82,6 +86,12 @@ def explain(detail: str, code: str = "", provider: str = "") -> Notice:
         return Notice("当前 VISA 驱动不支持局域网扫描", "rs-visa")
     if code == "driver_missing" and provider == "visa":
         return VISA_MISSING
+    if code == "driver_missing" and provider.startswith("sdk:"):
+        sdk = provider.split(":")[1]
+        if re.fullmatch("[a-zA-Z0-9_]{1,24}", sdk):
+            return Notice(f"{sdk.upper()} 发现功能不可用，请在环境与修复中核对 SDK")
+    if code == "unsupported" and detail.startswith("已启用多通道导出"):
+        return Notice(detail)
     if detail.startswith(("原始数据已保存", "读数已保存")):
         return Notice(detail)
     if detail.startswith("关闭期间发生错误"):
@@ -111,6 +121,11 @@ def explain(detail: str, code: str = "", provider: str = "") -> Notice:
 
 def scan_notices(report: dict) -> tuple[list[Notice], str]:
     problems, details = [], []
+    responding = {
+        item["device_id"]
+        for item in report.get("items", ())
+        if item.get("device_id") and item.get("reason") == "identified"
+    }
     for name, data in sorted(report.get("providers", {}).items()):
         if data["state"] == "error":
             raw = str(data.get("error") or "")
@@ -118,7 +133,11 @@ def scan_notices(report: dict) -> tuple[list[Notice], str]:
             details.append(f"{name} · {raw}")
     for item in report.get("items", ()):
         if raw := item.get("error"):
-            problems.append(explain(raw, item.get("errorCode", ""), "设备"))
+            code = item.get("errorCode", "")
+            if item.get("device_id") in responding and code in {"connection_failed", "timeout"}:
+                problems.append(Notice("已识别设备，部分备用接口未响应"))
+            else:
+                problems.append(explain(raw, code, "设备"))
             details.append(f"{item.get('resource', '')} · {raw}")
     unique = list(dict.fromkeys(problems))
     unique.sort(key=lambda notice: not bool(notice.component))

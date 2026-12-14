@@ -47,7 +47,7 @@ class MonitorTask:
     requests: tuple[AcquisitionRequest, ...]
     mode: str
     interval: float
-    record_interval: float | None = 0.05
+    record_interval: float | None = None
     running: bool = True
     recording: bool = False
     recording_preparation: Future[Any] | None = None
@@ -68,14 +68,19 @@ class MonitorTask:
     power_window: PowerWindow = field(default_factory=PowerWindow)
     temperature_window: TemperatureWindow = field(default_factory=TemperatureWindow)
     error: str = ""
+    stop_code: str = ""
+    stop_reason: str = ""
+    stopped_session_id: str = ""
     last_path: str = ""
     stop_future: Future[Any] | None = None
     occupancy_released: bool = False
     record_session: str = ""
     acquisition_context_id: str = ""
     monitoring_context_id: str = field(default_factory=lambda: uuid4().hex)
+    auto_record_id: str = ""
     once: bool = False
     pending_record_session: str = ""
+    pending_recorder: Recording | None = None
     pending_record_mode: str = GENERAL
     last_started_at: float = 0
     started_at: float = field(default_factory=time.monotonic)
@@ -95,6 +100,8 @@ class MonitorTask:
     cadence: str = "interval"
     csv_interval: float = 5
     recorder: Recording | None = None
+    # Called under the monitor lock. Consumers only enqueue the new writer.
+    recording_started: Callable[[Recording], None] | None = None
     recording_notice: str = ""
     display_seconds: float | None = None
     scheduler_seconds: float = 0
@@ -104,6 +111,7 @@ class MonitorTask:
     release_input: Callable[[], Future[Any]] | None = None
     input_cleanup: Future[Any] | None = None
     recovery: Recovery | None = None
+    recovery_recorder: Recording | None = None
     recovery_pending: Future[Any] | None = None
 
     record_kinds: set[str] | None = None
@@ -111,6 +119,20 @@ class MonitorTask:
     recorder_kinds: set[str] = field(default_factory=set)
     watch_owned: bool = False
     watch_session: str = ""
+
+    def interrupt(self, code: str, reason: str, session_id: str = "") -> None:
+        self.running = False
+        if not self.stop_code:
+            self.stop_code, self.stop_reason, self.stopped_session_id = code, reason, session_id
+        recorder = self.pending_recorder or (self.recorder if self.recording else None)
+        if recorder:
+            recorder.mark_interrupted(self.stop_code, self.stop_reason)
+
+    @property
+    def active_recovery_recorder(self) -> Recording | None:
+        if self.recording and self.recorder is self.recovery_recorder:
+            return self.recorder
+        return None
 
     def clear_recording_intent(self) -> None:
         self.recording = False

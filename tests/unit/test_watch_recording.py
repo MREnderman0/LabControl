@@ -30,6 +30,26 @@ def setup_run(root):
     return run, route
 
 
+def test_broken_history_is_skipped_and_dense_gaps_stay_bounded(tmp_path):
+    row = WatchRow("meter", "", "example", 1, "reading", "温度")
+    preset = Preset("测温", (row,))
+    path = create_batch(tmp_path, preset)
+    with closing(sqlite3.connect(path)) as db, db:
+        for n in range(8000):
+            append_point(
+                db, row, "a", "A", "sid", f"2026-01-01T00:00:00.{n:06d}Z", n, n if n % 2 else None, "K", "gap"
+            )
+    bad = path.parent.parent / "broken"
+    bad.mkdir()
+    (bad / "trend.sqlite3").write_bytes(b"not a database")
+    skipped = []
+    assert history(tmp_path, preset.id, row.id, skipped=skipped)[0][0] == path and len(skipped) == 1
+    x, y, _, note = chart_data(path, row.id, pixels=100)
+    assert note and x == sorted(x) and len(x) <= 801
+    assert max(v for v in y if v == v) == 7999
+    assert not any(a == a and b == b for a, b in zip(y, y[1:]))
+
+
 def sample(i, value=22, unit="°C", device_session="session"):
     identity = DeviceIdentity("lab", "meter", "123", "1")
     stamp = f"2026-01-01T12:00:{i:02d}+00:00"

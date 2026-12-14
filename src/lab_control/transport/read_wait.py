@@ -6,6 +6,8 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any, Iterator
 
+from lab_control.domain.instruments import DeviceError
+
 _minimum: ContextVar[float] = ContextVar("acquisition_read_wait", default=0.0)
 CONTINUOUS_READ_WAIT = 10.0
 
@@ -35,20 +37,27 @@ def temporary_timeout(transport: Any, attribute: str, units: float = 1.0) -> Ite
     """
     handle = getattr(transport, attribute, None)
     socket_style = attribute == "sock"
-    if not _minimum.get() or handle is None or (not socket_style and not hasattr(handle, "timeout")):
+    if not _minimum.get() or handle is None:
         yield
         return
-    old = handle.gettimeout() if socket_style else handle.timeout
+    try:
+        old = handle.gettimeout() if socket_style else getattr(handle, "timeout", None)
+    except OSError as exc:
+        raise DeviceError(f"Read timeout unavailable: {exc}", "disconnected") from exc
     target = None if old is None else max(old, _minimum.get() * units)
     if target == old:
         yield
         return
 
     def set_value(value):
-        if socket_style:
-            handle.settimeout(value)
-        else:
-            handle.timeout = value
+        try:
+            if socket_style:
+                handle.settimeout(value)
+            else:
+                handle.timeout = value
+        except OSError as exc:
+            # A USB bridge can disappear during pySerial's port reconfiguration.
+            raise DeviceError(f"Cannot update read timeout: {exc}", "disconnected") from exc
 
     set_value(target)
     try:

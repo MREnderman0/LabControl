@@ -45,6 +45,7 @@ class WorkspaceController(QObject):
         self.mode = GENERAL
         self.records: dict[str, dict[str, Any]] = {}
         self.states: dict[str, dict[str, Any]] = {}
+        self.monitor_tasks: dict[str, dict[str, Any]] = {}
         self.group_devices: set[str] = set()
         self.sync_device = ""
         self._sync_signature: tuple[Any, ...] = ()
@@ -184,6 +185,7 @@ class WorkspaceController(QObject):
         if not self.runtime.closed:
             self.records = {r["id"]: r for r in self.runtime.inventory.all()}
             self.states = {s["stableDeviceId"]: s for s in self.runtime.sessions.snapshots()}
+            self.monitor_tasks = self.runtime.monitoring.snapshots()
             for key, retry in self.runtime.connections.snapshots().items():
                 if (
                     retry["label"]
@@ -192,6 +194,29 @@ class WorkspaceController(QObject):
                 ):
                     fallback = "connecting" if retry["phase"] == "opening" else "error"
                     self.states.setdefault(key, {"connectionState": fallback})["connectionRetry"] = retry
+
+    def acquisition_tasks(self, *, fresh: bool = False) -> dict[str, dict[str, Any]]:
+        """One task per device, including session-owned acquisitions and conversion."""
+        tasks = self.runtime.monitoring.snapshots() if fresh else dict(self.monitor_tasks)
+        for key, session in self.states.items():
+            active = session.get("activeTask") == "continuous_acquisition"
+            state = session.get("recordingState", {})
+            previous = tasks.get(key, {})
+            if active or (
+                state
+                and not previous.get("running")
+                and not previous.get("stopping")
+                and state.get("started_utc", "") >= previous.get("recording_state", {}).get("started_utc", "")
+            ):
+                tasks[key] = {
+                    "direct": True,
+                    "running": active,
+                    "recording": active and state.get("recording_status") == "recording",
+                    "stopping": bool(state and not active and not state.get("binary_done")),
+                    "recording_state": state,
+                    "recovering": bool(session.get("recovery")),
+                }
+        return tasks
 
     def poll(self) -> None:
         if self.runtime.closed:
@@ -205,7 +230,13 @@ class WorkspaceController(QObject):
         results = self.runtime.monitoring.recording_results_since(self._recording_result_cursor)
         if results:
             self._recording_result_cursor = results[-1]["id"]
-            failures = [f"记录未完整完成：{r['error']}\n目录：{r['folder']}" for r in results if r["error"]]
+            failures = [
+                f"记录未完整完成：{r['error']}\n目录：{r['folder']}"
+                if r["error"]
+                else f"采集提示：{r['warning']}\n目录：{r['folder']}"
+                for r in results
+                if r["error"] or r.get("warning")
+            ]
             if failures:
                 self.message.emit("\n".join(failures))
         self.refreshed.emit()

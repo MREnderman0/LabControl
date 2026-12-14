@@ -78,7 +78,9 @@ def verify_main(config: ConnectionConfig, folder: Path) -> dict:
 
         app.sessions.factory = factory
         key = app.add(config)
-        report["identity"] = jsonable(app.connect(key, configure_acquisition=False).result(60))
+        report["identity"] = jsonable(
+            app.connect(key, configure_acquisition=False, allow_auto_record=False).result(60)
+        )
         report["stages"].update(identity="passed", connection="passed")
         session = app.sessions.sessions[key]
         assert isinstance(session.adapter, DHO924Adapter)

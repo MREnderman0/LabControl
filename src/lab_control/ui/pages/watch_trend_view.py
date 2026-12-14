@@ -1,6 +1,7 @@
 """Live and historical watch readings from the same on-disk batch."""
 
 import sqlite3
+import time
 from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -27,6 +28,14 @@ from lab_control.ui.widgets.popup_surface import WorkspaceMenu
 from lab_control.ui.widgets.workspace_combo import WorkspaceComboBox
 
 
+def _scan_history(roots, key, row_id):
+    skipped: list[tuple[Path, str]] = []
+    matches = []
+    for root in roots:
+        matches.extend(history(root, key, row_id, skipped=skipped))
+    return sorted(matches, key=lambda item: item[1], reverse=True), skipped
+
+
 class WatchTrendDialog(QDialog):
     def __init__(self, hub, key, row, parent):
         super().__init__(parent, Qt.WindowType.Window)
@@ -38,6 +47,9 @@ class WatchTrendDialog(QDialog):
         self.pending = None
         self.loaded = None
         self.batch_state = None
+        self.scan = None
+        self.retry_at = 0.0
+        self.scan_warning = ""
         self.points: tuple[list[float], list[float], str] = ([], [], "")
         self.limits = None
         layout = QVBoxLayout(self)
@@ -46,6 +58,9 @@ class WatchTrendDialog(QDialog):
         bar = card.header()
         self.batches = WorkspaceComboBox()
         bar.addWidget(self.batches, 1)
+        self.rescan = button("刷新记录", "ghost", size="sm")
+        self.rescan.clicked.connect(self.reload_history)
+        bar.addWidget(self.rescan)
         self.follow = Switch("跟随最新")
         self.follow.setChecked(True)
         bar.addWidget(self.follow)
@@ -153,47 +168,73 @@ class WatchTrendDialog(QDialog):
         self.limits = tuple(self.plot.getViewBox().viewRange()[0])
         self.plot.disableAutoRange()
 
+    def reload_history(self):
+        self.batch_state = None
+        self.retry_at = 0.0
+        self.loaded = None
+        self.refresh()
+
     def refresh(self):
         run = self.hub.recordings.get(self.key)
         root = self.hub.ctl.runtime.repository.data_root
         state = (root, run.path if run else None, run.done.is_set() if run else None)
-        if state != self.batch_state:
-            previous = self.batches.currentData()
-            latest_selected = self.batches.currentIndex() == 0
-            new_batch = self.batch_state is not None and self.batch_state[1] != state[1]
-            try:
-                matches = history(root, self.key, self.row.id)
-                if run and root != run.root:
-                    matches += history(run.root, self.key, self.row.id)
-            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
-                self.note.setText(f"读取记录目录失败 · {exc}")
-                return
-            self.batch_state = state
-            self.batches.blockSignals(True)
-            self.batches.clear()
-            restore_selection = not (new_batch and latest_selected and self.follow.isChecked())
-            for index, (path, stamp, status, error) in enumerate(matches):
-                live = run and path == run.path and not run.done.is_set()
-                label = {
-                    "open": "记录中" if live else "上次记录中断",
-                    "error": "写入失败",
-                    "complete": "已完成",
-                }[status]
-                self.batches.addItem(
-                    f"{datetime.fromisoformat(stamp).astimezone():%Y-%m-%d %H:%M:%S} · {label}", path
-                )
-                self.batches.setItemData(
-                    self.batches.count() - 1, error or str(path.parent), Qt.ItemDataRole.ToolTipRole
-                )
-                if restore_selection and path == previous:
-                    self.batches.setCurrentIndex(index)
-            self.batches.blockSignals(False)
-            if previous != self.batches.currentData():
-                self.selected()
+        if self.scan and self.scan[1].done():
+            previous_state, future = self.scan
+            self.scan = None
+            self.rescan.setEnabled(True)
+            if previous_state == state:
+                try:
+                    matches, skipped = future.result()
+                except Exception as exc:
+                    self.retry_at = time.monotonic() + 15
+                    self.note.setText(f"读取记录目录失败 · {exc} · 可手动刷新")
+                else:
+                    self._show_batches(matches, skipped, state, run)
+        if state != self.batch_state and self.scan is None and time.monotonic() >= self.retry_at:
+            roots = (root, run.root) if run and root != run.root else (root,)
+            self.rescan.setEnabled(False)
+            self.scan = state, self.jobs.submit(_scan_history, roots, self.key, self.row.id)
         path = self.batches.currentData()
         if not path:
-            self.note.setText("此监视量暂无记录。开始列表记录后，曲线会在这里更新。")
+            if self.scan:
+                self.note.setText("正在读取记录目录…")
+            elif self.batch_state == state:
+                self.note.setText(self.scan_warning or "此监视量暂无记录。开始列表记录后，曲线会在这里更新。")
             return
+        self._refresh_curve(path, run)
+
+    def _show_batches(self, matches, skipped, state, run):
+        self.scan_warning = f"已跳过 {len(skipped)} 个异常批次，可手动刷新" if skipped else ""
+        self.note.setToolTip("\n".join(f"{path} · {err}" for path, err in skipped[:10]))
+        self.note.setText(self.scan_warning)
+        self.loaded = None
+        previous = self.batches.currentData()
+        latest_selected = self.batches.currentIndex() == 0
+        new_batch = self.batch_state is not None and self.batch_state[1] != state[1]
+        self.batch_state = state
+        self.batches.blockSignals(True)
+        self.batches.clear()
+        restore_selection = not (new_batch and latest_selected and self.follow.isChecked())
+        for index, (path, stamp, status, error) in enumerate(matches):
+            live = run and path == run.path and not run.done.is_set()
+            label = {
+                "open": "记录中" if live else "上次记录中断",
+                "error": "写入失败",
+                "complete": "已完成",
+            }[status]
+            self.batches.addItem(
+                f"{datetime.fromisoformat(stamp).astimezone():%Y-%m-%d %H:%M:%S} · {label}", path
+            )
+            self.batches.setItemData(
+                self.batches.count() - 1, error or str(path.parent), Qt.ItemDataRole.ToolTipRole
+            )
+            if restore_selection and path == previous:
+                self.batches.setCurrentIndex(index)
+        self.batches.blockSignals(False)
+        if previous != self.batches.currentData():
+            self.selected()
+
+    def _refresh_curve(self, path, run):
         revision = run.revision if run and run.path == path else 0
         token = path, self.limits, revision
         if self.pending:
@@ -205,11 +246,19 @@ class WatchTrendDialog(QDialog):
                 try:
                     x, y, unit, gap = job.result()
                     self.points = x, y, unit
+                    isolated = any(
+                        isfinite(v)
+                        and (i == 0 or not isfinite(y[i - 1]))
+                        and (i + 1 == len(y) or not isfinite(y[i + 1]))
+                        for i, v in enumerate(y)
+                    )
                     self.curve.setData(
-                        x, y, symbol="o" if len(x) < 60 else None, symbolSize=4, useCache=False
+                        x, y, symbol="o" if len(x) < 60 or isolated else None, symbolSize=4, useCache=False
                     )
                     self.plot.setLabel("left", self.row.label, units=unit or self.row.unit)
-                    self.note.setText(gap or ("" if x else "等待有效样本"))
+                    self.note.setText(
+                        " · ".join(filter(None, (self.scan_warning, gap or ("" if x else "等待有效样本"))))
+                    )
                 except Exception as exc:
                     self.note.setText(f"曲线读取失败 · {exc}")
                 self.loaded = old
@@ -231,6 +280,8 @@ class WatchTrendDialog(QDialog):
 
     def stop_reader(self, *_):
         self.timer.stop()
+        if self.scan:
+            self.scan[1].cancel()
         if self.pending:
             self.pending[1].cancel()
         self.jobs.shutdown(wait=False)

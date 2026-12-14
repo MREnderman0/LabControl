@@ -83,6 +83,7 @@ class DeviceSession:
     identity: DeviceIdentity | None = None
     adapter: InstrumentAdapter | None = None
     cleanup_handle: Any = None
+    cleanup_only: bool = False
     cleanup_claims: set[str] = field(default_factory=set)
     resource_state: str = "held"
     active_task: str = ""
@@ -92,6 +93,7 @@ class DeviceSession:
     last_error: str = ""
     connection_error_code: str = ""
     connection_managed: bool = False
+    reconnect_admission: Callable[[DeviceIdentity | None], None] | None = field(default=None, repr=False)
     stop: threading.Event = field(default_factory=threading.Event)
     stream_future: Future[Any] | None = None
     closing: bool = False
@@ -112,6 +114,8 @@ class DeviceSession:
     acquisition_setup_enabled: bool = False
     acquisition_setup_pending: bool = False
     acquisition_setup_failure: str = ""
+    pending_record_revision: int | None = None
+    auto_record_error: str = ""
     direct_recording: Recording | None = None
     recovery: Recovery | None = None
 
@@ -164,7 +168,7 @@ class SessionManager:
             except Exception as exc:
                 self.audit.try_record("listener_error", error=str(exc))
 
-    def snapshots(self) -> tuple[dict[str, Any], ...]:
+    def snapshots(self, device_id: str | None = None) -> tuple[dict[str, Any], ...]:
         with self.lock:
             return tuple(
                 {
@@ -180,6 +184,7 @@ class SessionManager:
                     "pending": item.pending,
                     "lastStatus": dict(item.last_status),
                     "lastError": item.last_error,
+                    "autoRecordError": item.auto_record_error,
                     "connectionErrorCode": item.connection_error_code,
                     "identity": jsonable(item.identity),
                     "monitoring": item.monitoring,
@@ -204,6 +209,7 @@ class SessionManager:
                     "acquisitionStatistics": item.acquisition_statistics.snapshot(),
                 }
                 for item in self.sessions.values()
+                if device_id is None or item.device_id == device_id
             )
 
     def capability_snapshot(self, device_id: str) -> CapabilitySnapshot | None:
@@ -379,8 +385,10 @@ class SessionManager:
         *,
         expected_firmware: str = "",
         previous_identity: dict[str, Any] | None = None,
+        auto_route: bool = False,
         configure_acquisition: bool | None = True,
         admission: Callable[[DeviceIdentity | None], None] | None = None,
+        persist_identity: Callable[[ConnectionConfig, DeviceIdentity], None] | None = None,
     ) -> Future[DeviceIdentity]:
         # Reservation and worker submission are one admission transaction. Close
         # must not drain the worker in the gap before opening has been queued.
@@ -390,8 +398,10 @@ class SessionManager:
                 config,
                 expected_firmware=expected_firmware,
                 previous_identity=previous_identity,
+                auto_route=auto_route,
                 configure_acquisition=configure_acquisition,
                 admission=admission,
+                persist_identity=persist_identity,
             )
 
     def _connect_locked(
@@ -401,8 +411,10 @@ class SessionManager:
         *,
         expected_firmware: str,
         previous_identity: dict[str, Any] | None,
+        auto_route: bool,
         configure_acquisition: bool | None,
         admission: Callable[[DeviceIdentity | None], None] | None = None,
+        persist_identity: Callable[[ConnectionConfig, DeviceIdentity], None] | None = None,
     ) -> Future[DeviceIdentity]:
         with self.lock:
             if self._closing:
@@ -444,19 +456,24 @@ class SessionManager:
                 session.adapter = adapter
                 previous = DeviceIdentity(**previous_identity) if previous_identity else None
                 identity = identify_for_connection(adapter, previous)
-                # Some model-level protocols have no serial-number query.  An
-                # expected serial is still retained as a user-supplied asset label
-                # and lease key, but can only be checked when the adapter reports
-                # an actual serial.  A reported mismatch remains a hard conflict.
-                if config.expected_serial and identity.serial and config.expected_serial != identity.serial:
+                # A model-only protocol may use the configured serial as an asset
+                # label. It can never replace a previously verified hardware ID.
+                asset_label = not identity.serial and identity.confidence in {
+                    "model_only",
+                    "model",
+                    "manual_protocol",
+                    "protocol_only",
+                }
+                if (
+                    config.expected_serial
+                    and config.expected_serial != identity.serial
+                    and (not asset_label or configure_acquisition is None)
+                ):
                     raise DeviceError(
                         "Configured serial differs from connected instrument", "identity_conflict"
                     )
-                if configure_acquisition is None and (
-                    (previous and previous.key and identity.key != previous.key)
-                    or (config.expected_serial and identity.serial != config.expected_serial)
-                ):
-                    raise DeviceError("自动连接时读回的身份与发现结果不一致", "identity_conflict")
+                if previous and previous.key and identity.key != previous.key:
+                    raise DeviceError("设备身份缺失或与已核验身份不一致", "identity_conflict")
                 if expected_firmware and identity.firmware != expected_firmware:
                     raise DeviceError("Firmware differs from transport qualification", "qualification_stale")
                 if admission:
@@ -465,6 +482,47 @@ class SessionManager:
                     self.leases.acquire(
                         device_id, (f"identity:{identity.key}", f"asset:{config.adapter}:{identity.serial}")
                     )
+                # A model may report a different active protocol on this same
+                # host. Switch once, before any initialization or setting write.
+                suggest = getattr(adapter, "active_connection", None)
+                if (
+                    auto_route
+                    and identity.key
+                    and previous
+                    and previous.key == identity.key
+                    and callable(suggest)
+                ):
+                    route = suggest()
+                    if route is not None:
+                        from lab_control.domain.connections import network_host
+
+                        host = network_host(config.resource)
+                        if (
+                            not host
+                            or network_host(route.resource) != host
+                            or route.adapter != config.adapter
+                        ):
+                            raise DeviceError("协议切换目标与原设备不一致", "identity_conflict")
+                        if admission:
+                            admission(None)
+                        self.leases.acquire(device_id, connection_claims(route))
+                        self._close_adapter(session)
+                        adapter = self.factory(route)
+                        session.adapter = adapter
+                        verified = identify_for_connection(adapter, identity)
+                        if (
+                            verified.key != identity.key
+                            or verified.firmware_reference != identity.firmware_reference
+                        ):
+                            raise DeviceError("新接口的身份或固件与原设备不一致", "identity_conflict")
+                        if admission:
+                            admission(verified)
+                        identity = verified
+                        with self.lock:
+                            session.config = route
+                        self.audit.try_record(
+                            "connection_protocol_selected", device_id=device_id, transport=route.transport
+                        )
                 bind_state = getattr(adapter, "bind_control_state", None)
                 if callable(bind_state):
                     # Optional model-owned journal. Bind only after identity validation;
@@ -495,18 +553,33 @@ class SessionManager:
                             result=session.acquisition_preparation,
                         )
                 with self.lock:
-                    session.identity, session.state = identity, "connected"
+                    session.identity = identity
+                state = "connected"
                 try:
                     self._refresh_capabilities(session)
                 except Exception as exc:
+                    if getattr(exc, "code", "") == "remote_interface_mismatch":
+                        raise
                     session.last_error = "能力读取失败：" + str(exc)
                     if getattr(exc, "code", "") in {"timeout", "disconnected"}:
-                        session.state = "degraded"
+                        state = "degraded"
                         session.connection_error_code = getattr(exc, "code", "device_error")
-                self.audit.try_record("connected", device_id=device_id, identity=identity, config=config)
+                if persist_identity:
+                    persist_identity(session.config, identity)
+                with self.lock:
+                    session.state = state
+                self.audit.try_record(
+                    "connected", device_id=device_id, identity=identity, config=session.config
+                )
                 self.emit("connected", device_id, identity=jsonable(identity))
                 return identity
             except Exception as exc:
+                if definition and definition.discovery_enumeration_only and session.adapter is not None:
+                    warning = "连接需切换面板控制模式，失败后仅关闭本地句柄，面板状态未确认"
+                    exc.add_note(warning)
+                    self.audit.try_record("control_release_failed", device_id=device_id, error=warning)
+                with self.lock:
+                    session.identity = session.capability_snapshot = None
                 try:
                     if isinstance(exc, ResourceCleanupError):
                         # The factory could not return an adapter, but still
@@ -715,7 +788,9 @@ class SessionManager:
                 session.state = "busy" if enabled else "connected"
                 session.active_task = "monitoring" if enabled else ""
 
-    def reconnect(self, device_id: str, *, allow_connected: bool = False) -> Future[DeviceIdentity]:
+    def reconnect(
+        self, device_id: str, *, allow_connected: bool = False, explicit: bool = True
+    ) -> Future[DeviceIdentity]:
         """Explicitly retry an idle failed session once, retaining identity and leases."""
         with self.lock:
             session = self.sessions.get(device_id)
@@ -736,6 +811,9 @@ class SessionManager:
                 raise DeviceError("请等待当前操作及记录收尾完成后重连", "task_busy")
             if session.identity is None:
                 raise DeviceError("缺少原设备身份，请在设备总览重新连接并核验", "identity_conflict")
+            self.require_session_leases(session)
+            if session.acquisition_setup_failure and not explicit:
+                raise DeviceError(session.acquisition_setup_failure, "recovery_initialization_failed")
             recovery = Recovery(session.last_error, "disconnected")
             session.pending += 1
             session.recovery = recovery
@@ -747,6 +825,14 @@ class SessionManager:
                     # A manual reconnect starts a new display/settings context.
                     with self.lock:
                         session.session_id = uuid4().hex
+                        if session.acquisition_setup_failure:
+                            # Reconnect itself is read-only after an uncertain setup.
+                            # Only a newly authorized acquisition may request setup again.
+                            session.acquisition_setup_failure = ""
+                            session.acquisition_setup_pending = callable(
+                                getattr(session.adapter, "prepare_acquisition", None)
+                            )
+                            session.pending_record_revision = None
                     self.audit.try_record("manual_reconnect_succeeded", device_id=device_id)
                     assert session.identity is not None
                     return session.identity
@@ -764,6 +850,21 @@ class SessionManager:
                     self.emit("task_finished", device_id)
 
             return _accepted_result(session.worker.submit(retry))
+
+    def require_session_leases(self, session: DeviceSession) -> None:
+        """Never reopen a released or partially owned session, including implicit recovery."""
+        claims = connection_claims(session.config)
+        if session.identity and session.identity.key:
+            claims += (
+                f"identity:{session.identity.key}",
+                f"asset:{session.config.adapter}:{session.identity.serial}",
+            )
+        if (
+            session.resource_state == "released"
+            or self.sessions.get(session.device_id) is not session
+            or not self.leases.holds_all(session.device_id, claims)
+        ):
+            raise DeviceError("会话资源锁不完整，请断开后重新连接", "resource_lease_lost")
 
     def try_recover(self, device_id: str, recovery: Recovery) -> Future[Any] | None:
         """Reserve one reconnect on the same worker; keep endpoint/identity leases."""
@@ -1025,6 +1126,7 @@ class SessionManager:
     def disconnect(self, device_id: str, *, drain_reads: bool = False, cleanup_only: bool = False) -> None:
         with self.lock:
             session = self.sessions[device_id]
+            cleanup_only = cleanup_only or session.cleanup_only
             background_only = drain_reads and session.pending == 1 and session.background_read
             if (
                 session.closing

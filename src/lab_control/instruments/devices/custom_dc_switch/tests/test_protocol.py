@@ -356,3 +356,38 @@ def test_identity_checks_complete_firmware_line(chunks, valid):
         with pytest.raises(DeviceError, match="身份校验"):
             board.identify()
     assert writes == [b"*IDN?\n"]
+
+
+@pytest.mark.parametrize(
+    "replies,code",
+    [
+        ([b"", b"ESP32-S32 Board!\r\n"], None),
+        ([b"\xffESP32-S", b"ESP32-S32 Board!\n"], None),
+        ([b"", b""], "timeout"),
+        ([b"wrong board\r\n"], "identity_mismatch"),
+        ([b"", b"ESP32-S32 Board! v2\r\n"], "identity_mismatch"),
+    ],
+)
+def test_bound_bridge_retries_only_missing_identity_on_same_handle(replies, code):
+    class Wire:
+        pending = b""
+
+        def receive(self, *, timeout=0.0):
+            if not timeout:
+                return b""
+            result, self.pending = self.pending, b""
+            return result
+
+        def send(self, payload):
+            self.pending = replies[len(writes)]
+            writes.append(payload)
+
+    writes = []
+    board = SwitchBoardAdapter(ConnectionConfig("COM99", ADAPTER_ID, usb_instance_id="bridge"), Wire())
+    if code is None:
+        assert board.identify().raw == "ESP32-S32 Board!"
+    else:
+        with pytest.raises(DeviceError) as error:
+            board.identify()
+        assert error.value.code == code
+    assert writes == [b"*IDN?\n"] * len(replies)

@@ -2,6 +2,7 @@
 
 import threading
 import time
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -56,7 +57,9 @@ def test_finite_capture_publishes_complete_record_and_replay_is_idempotent(finit
     duplicate = service.start_recording(INTERNAL_CLIENT, grant, device, request, identifier)
     assert duplicate["id"] == task["id"]
     task = settle(service, grant, task)
-    assert task["state"] == "completed" and task["result"] == {"complete": True, "frames": 62}
+    assert task["state"] == "completed" and task["result"]["complete"]
+    assert task["result"]["frames"] == task["recording"]["committed"] == 62
+    assert task["result"]["recording_status"] == task["recording"]["recording_status"] == "complete"
     result = service.start_experiment(
         INTERNAL_CLIENT,
         grant,
@@ -81,6 +84,27 @@ def test_single_frame_entry_rejects_duration_and_record_requires_permission(fini
     )
     with pytest.raises(DeviceError):
         service.start_recording(INTERNAL_CLIENT, read_grant, device, request, uuid4().hex)
+
+
+def test_complete_end_marker_does_not_clear_an_earlier_gap(finite, monkeypatch):
+    runtime, service, device, grant, request = finite
+    adapter = runtime.sessions.sessions[device].adapter
+    original = adapter.run_acquisition
+
+    def interrupted(request, stop):
+        for index, frame in enumerate(original(request, stop)):
+            if index == 1:
+                gap = {"id": "mock-gap", "started_at": frame.timestamp, "resumed_at": frame.timestamp}
+                frame = replace(frame, configuration={**frame.configuration, "_acquisition_gap": gap})
+            yield frame
+
+    monkeypatch.setattr(adapter, "run_acquisition", interrupted)
+    task = service.start_recording(INTERNAL_CLIENT, grant, device, request, uuid4().hex)
+    result = settle(service, grant, task)
+    assert result["state"] == "partial" and result["code"] == "incomplete_recording"
+    (record,) = service.list_recordings(INTERNAL_CLIENT, grant, device)
+    assert record["gap_count"] == result["result"]["gap_count"] == 1
+    assert record["complete"] is result["result"]["complete"] is False
 
 
 def test_stop_waits_for_device_drain_and_does_not_publish_success(finite):

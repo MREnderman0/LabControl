@@ -20,6 +20,7 @@ from lab_control.domain.instruments import (
     MeasurementBatch,
     Quality,
 )
+from lab_control.storage.recording import reservation_bytes
 
 if TYPE_CHECKING:
     from lab_control.application.monitoring import MonitoringService
@@ -32,13 +33,27 @@ class MonitorScheduler:
         self.owner = owner
 
     def finish_batch(self, device_id: str, task: MonitorTask, session_id: str = "") -> None:
+        # A stop revokes future admissions, never ownership of an in-flight read.
+        recorder = task.pending_recorder
+        try:
+            self._classify_batch(device_id, task, session_id)
+        except Exception as exc:
+            if recorder and (not task.recording or not task.running):
+                recorder.missing_frame(getattr(exc, "code", "monitor_failed"), str(exc), terminal=True)
+            raise
+        finally:
+            task.pending_recorder = None
+            task.pending_record_session = ""
+
+    def _classify_batch(self, device_id: str, task: MonitorTask, session_id: str) -> None:
         owner = self.owner
         future, request = task.pending, task.pending_request
         if future is None or request is None:
             return
         pending_revision = task.pending_revision
         task.pending = None
-        record_session, task.pending_record_session = task.pending_record_session, ""
+        record_session = task.pending_record_session
+        recorder = task.pending_recorder
         if pending_revision != task.request_revision:
             if record_session and task.recorder:
                 task.recorder.cancel_reservation()
@@ -47,14 +62,19 @@ class MonitorScheduler:
             try:
                 obsolete_batch = future.result()
             except Exception as exc:
-                owner.recovery.begin(device_id, task, exc)
+                if not owner.recovery.begin(device_id, task, exc) and recorder:
+                    recorder.missing_frame(getattr(exc, "code", "monitor_failed"), str(exc), terminal=True)
             else:
                 for sample in obsolete_batch.measurements:
                     code = sample.quality.value
                     if code in RECOVERABLE_CODES:
                         error = DeviceError(sample.metadata.get("error", code), code)
-                        owner.recovery.begin(device_id, task, error)
+                        if not owner.recovery.begin(device_id, task, error) and recorder:
+                            recorder.missing_frame(code, str(error), terminal=True)
                         break
+                else:
+                    if record_session and task.recorder:
+                        task.recorder.discard_revised_frame()
             return
         try:
             batch: MeasurementBatch = future.result()
@@ -62,6 +82,9 @@ class MonitorScheduler:
             if record_session and task.recorder:
                 task.recorder.cancel_reservation()
             if exc.code in {"monitor_wait", "monitor_no_signal"}:
+                if recorder and exc.code == "monitor_no_signal":
+                    recorder.missing_frame(exc.code, str(exc))
+                    task.power_window.mark_gap()
                 task.frames.clear()
                 task.frame_history.clear()
                 task.notice = str(exc)
@@ -85,15 +108,18 @@ class MonitorScheduler:
             if exc.code in {"waveform_unavailable", "acquisition_setup_blocked"}:
                 # A known setup constraint or empty record is not a transport failure.
                 # End this read without reconnecting or initiating the instrument.
-                task.running = False
                 task.error = ""
                 task.notice = "读取已暂停 · " + str(exc)
+                task.interrupt(exc.code, task.notice, session_id)
                 task.frames.clear()
+                task.frame_history.clear()
                 task.frame_interval, task.last_frame_at = None, 0
                 task.configuration_wait_deadline = 0
                 return
             if exc.code != "configuration_changed":
                 raise
+            if recorder:
+                recorder.missing_frame(exc.code, str(exc))
             task.configuration_changes += 1
             task.power_window.mark_gap()
             task.frames.clear()
@@ -144,9 +170,10 @@ class MonitorScheduler:
             owner._validate_saved_batch(batch)
         if task.recovery:
             batch = owner.sessions.recovery.complete(
-                owner.sessions.sessions[device_id], task.recovery, batch, task.recorder
+                owner.sessions.sessions[device_id], task.recovery, batch, task.active_recovery_recorder
             )
             task.recovery = None
+            task.recovery_recorder = None
         batch = immutable_batch(batch)
         now = time.monotonic()
         read_clock = time.perf_counter()
@@ -158,7 +185,10 @@ class MonitorScheduler:
         if duration is not None:
             # A worker may have waited in the device queue before starting the read.
             task.last_started_at = completed - duration
-        if record_session and task.recorder:
+        if recorder and not record_session:
+            recorder.skip_frame()
+        if record_session and recorder:
+            batch = recorder.resume_frame(batch)
             batch = replace(
                 batch,
                 configuration=FrozenDict(
@@ -172,9 +202,9 @@ class MonitorScheduler:
                     }
                 ),
             )
-            if not task.recorder.submit(batch):
+            if not recorder.submit(batch):
                 task.clear_recording_intent()
-                task.recording_notice = task.recorder.pause_reason
+                task.recording_notice = recorder.pause_reason
             task.last_record_at = task.last_started_at
             task.next_record_at = (
                 task.last_record_at + task.record_interval if task.record_interval is not None else 0
@@ -210,12 +240,12 @@ class MonitorScheduler:
             }
         )
         if now - task.timing_report_at >= 5:
-            owner.audit.try_record(
-                "pipeline_statistics",
+            owner.statistics.submit(
                 device_id=device_id,
                 frames=list(task.timings),
                 recording=task.recorder.snapshot() if task.recorder else {},
             )
+            task.timings.clear()
             task.timing_report_at = now
         for listener in tuple(owner.sample_listeners):
             try:
@@ -259,9 +289,9 @@ class MonitorScheduler:
                     and task.configuration_wait_deadline
                     and time.monotonic() >= task.configuration_wait_deadline
                 ):
-                    task.running = False
                     task.configuration_wait_expired = True
                     task.notice = "等待稳定已达 30 秒 · 已暂停读取，设置稳定后可重新开始"
+                    task.interrupt("configuration_wait_expired", task.notice)
                     owner.audit.try_record("monitor_settle_expired", device_id=device_id)
                 if task.write_pending and task.write_pending.done():
                     writing, task.write_pending = task.write_pending, None
@@ -272,12 +302,14 @@ class MonitorScheduler:
                     info = task.recorder.snapshot()
                     task.last_path = info["last_path"] or task.last_path
                     if info["error"]:
+                        if task.recorder.journal_error and task.running:
+                            owner._pause(device_id, task.recorder.journal_error, "recording_failed")
                         task.clear_recording_intent()
                         task.recording_notice = info["error"]
                     if paused := info.get("pause_reason") or info.get("paused"):
                         task.clear_recording_intent()
                         task.recording_notice = paused
-                    if not task.recording and not task.pending_record_session:
+                    if not task.recording and not task.pending_recorder:
                         task.recorder.finish()
                 if task.recovery:
                     if owner.recovery.tick(device_id, task):
@@ -285,8 +317,9 @@ class MonitorScheduler:
                     snapshots = {s["stableDeviceId"]: s for s in owner.sessions.snapshots()}
                 state = snapshots.get(device_id)
                 if (not state or state["connectionState"] in {"error", "degraded"}) and not task.pending:
-                    task.running = False
                     task.error = task.error or (state or {}).get("lastError", "Device disconnected")
+                    if task.running:
+                        task.interrupt("disconnected", task.error or "Device disconnected")
                 # A worker can mark the session degraded before its Future is
                 # complete. Let finish_batch classify that read before updating
                 # the monitoring flag, or set_monitoring could pause recovery.
@@ -306,18 +339,11 @@ class MonitorScheduler:
                 if not task.requests:
                     continue
                 request = task.requests[task.index % len(task.requests)]
-                save_due = bool(
-                    task.recording
-                    and (task.record_kinds is None or request.kind in task.record_kinds)
-                    and (task.record_interval is None or time.monotonic() >= task.next_record_at)
+                eligible = task.recording and (task.record_kinds is None or request.kind in task.record_kinds)
+                save_due = eligible and (
+                    task.record_interval is None or time.monotonic() >= task.next_record_at
                 )
-                if (
-                    save_due
-                    and task.recorder
-                    and not task.recorder.reserve(
-                        max(65536, request.points * len(request.channels) * 32 + 4096)
-                    )
-                ):
+                if save_due and task.recorder and not task.recorder.reserve(reservation_bytes(request)):
                     task.clear_recording_intent()
                     save_due = False
                     task.recording_notice = task.recorder.pause_reason
@@ -366,6 +392,7 @@ class MonitorScheduler:
                         max(0, time.perf_counter() - task.last_frame_at) if task.last_frame_at else 0
                     )
                     task.pending_record_session = task.record_session if save_due else ""
+                    task.pending_recorder = task.recorder if eligible and task.recording else None
                     task.pending_record_mode = task.mode
                     task.pending = future
                     future.add_done_callback(lambda _future: owner.wake.set())
@@ -375,7 +402,7 @@ class MonitorScheduler:
                 if task.recorder:
                     task.recorder.cancel_reservation()
                 if not owner.recovery.begin(device_id, task, exc):
-                    owner._pause(device_id, str(exc))
+                    owner._pause(device_id, str(exc), getattr(exc, "code", "monitor_failed"))
             finally:
                 task.power_window.advance(time.perf_counter(), stopped=not task.running and not task.pending)
                 task.temperature_window.advance(

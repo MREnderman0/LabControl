@@ -24,7 +24,7 @@ from typing import Any, Iterator
 
 import numpy as np
 
-from lab_control.domain.recording import recording_problem
+from lab_control.domain.recording import capture_warning, recording_problem
 from lab_control.storage.layout import atomic_json, atomic_text, manifest, raw_folder
 
 MAX_ROWS = 1_000_000
@@ -538,9 +538,14 @@ def write_description(folder: Path, status: str, *, error: str = "") -> None:
 
 
 def _snapshot(raw: Path) -> dict[str, Any]:
+    from lab_control.storage.raw_validation import archive_digest, validate_identity, validate_sample
+
     document = _read_json(raw / "snapshot.json", None)
     arrays_path = raw / "samples.npz"
+    checksum = _read_json(raw / "summary.json", {}).get("archive_sha256")
     if arrays_path.exists():
+        if checksum is not None and archive_digest(arrays_path) != checksum:
+            raise ValueError("samples.npz 第 1 帧的原始测量载荷校验失败")
         with np.load(arrays_path, allow_pickle=False) as arrays:
             if document is None and "metadata_json" in arrays:
                 document = json.loads(str(arrays["metadata_json"].item()))
@@ -555,10 +560,15 @@ def _snapshot(raw: Path) -> dict[str, Any]:
                 raise ValueError("Snapshot metadata disagrees with the array archive")
             for index, sample in enumerate(document["measurements"]):
                 if version == 2:
-                    if sample.get("values_ref") != f"values_{index}" or sample.get("axis_ref") not in {
-                        None,
-                        f"axis_{index}",
-                    }:
+                    if (
+                        sample.get("values_ref") != f"values_{index}"
+                        or sample.get("axis_ref")
+                        not in {
+                            None,
+                            f"axis_{index}",
+                        }
+                        or (sample.get("axis_ref") is None) == (f"axis_{index}" in arrays)
+                    ):
                         raise ValueError("Invalid snapshot array reference")
                     sample["values"] = arrays[sample["values_ref"]].copy()
                     sample["axis"] = None if sample["axis_ref"] is None else arrays[sample["axis_ref"]].copy()
@@ -584,14 +594,25 @@ def _snapshot(raw: Path) -> dict[str, Any]:
     if document is None:
         raise ValueError("No readable raw frames or snapshot found")
     document["sequence"] = 1
+    validate_identity(document, _read_json(raw / "recording.json", {}))
+    if not document["measurements"]:
+        raise ValueError("单帧缺少测量项")
+    for sample in document["measurements"]:
+        validate_sample(sample, f"单帧第 1 帧 CH{sample.get('channel', 1)}")
     return document
 
 
 def convert_analysis(
-    folder: Path, *, source: Path | None = None, max_rows: int = MAX_ROWS, max_bytes: int = MAX_BYTES
+    folder: Path,
+    *,
+    source: Path | None = None,
+    max_rows: int = MAX_ROWS,
+    max_bytes: int = MAX_BYTES,
+    cancel=None,
 ) -> dict[str, Any]:
     from lab_control.storage.recording import read_frames
     from lab_control.storage.recording_source import (
+        SourceInspection,
         iter_source_frames,
         offline_device,
         segment_paths,
@@ -606,17 +627,29 @@ def convert_analysis(
         maximum_lag = 0.0
         paths = segment_paths(raw)
         original = offline_device(source, manifest(source)) if source else None
+        inspection = SourceInspection(original) if original else None
         if paths:
 
             def pending_frames():
-                if original is not None:
+                if original is not None and inspection is not None:
                     for frame in iter_source_frames(original):
+                        if cancel is not None and cancel.is_set():
+                            from lab_control.storage.processing import ProcessingCancelled
+
+                            raise ProcessingCancelled("已取消另存，当前输出未完成")
+                        inspection.frame(frame)
                         if frame["sequence"] > writer.state["sequence"]:
                             yield frame
                 else:
                     # The live converter follows WAL commits and resumes at the checkpoint.
-                    for path in paths:
-                        yield from read_frames(path, writer.state["sequence"])
+                    # The most recent segment may have received more rows since the last pass.
+                    first = writer.state.get("last_segment", 1)
+                    if type(first) is not int or not 1 <= first <= len(paths):
+                        raise ValueError("分析检查点对应的原始片段缺失")
+                    for number, path in enumerate(paths[first - 1 :], first):
+                        for frame in read_frames(path, writer.state["sequence"]):
+                            writer.state["last_segment"] = number
+                            yield frame
 
             for frame in pending_frames():
                 if frame["configuration"].get("paired_curves"):
@@ -635,7 +668,10 @@ def convert_analysis(
                     pass
         elif (raw / "snapshot.json").exists() or (raw / "samples.npz").exists():
             if not writer.state["frames"]:
-                writer.append(_snapshot(raw))
+                snapshot = _snapshot(raw)
+                if inspection:
+                    inspection.frame(snapshot)
+                writer.append(snapshot)
         result = {
             "converted": writer.state["frames"],
             "seconds": time.perf_counter() - started,
@@ -654,11 +690,29 @@ def convert_analysis(
                 csv_error="",
                 csv_seconds=result["seconds"],
                 csv_lag_seconds=maximum_lag,
-                analysis_state="complete" if complete else "generating",
+                analysis_state="complete" if writer.state["frames"] else "empty",
             )
-            summary["recording_status"] = "partial" if recording_problem(summary) else "complete"
+            if recording_problem(summary):
+                summary["recording_status"] = "partial" if writer.state["frames"] else "failed"
+            else:
+                summary["recording_status"] = "complete" if writer.state["frames"] else "empty"
+            summary["complete"] = not (recording_problem(summary) or capture_warning(summary))
             atomic_json(summary_path, summary)
-        problem = source_warning(original, rebuilt_csv=True) if original else recording_problem(summary)
+        if original and inspection:
+            evidence = inspection.snapshot()
+            problem = source_warning(original, rebuilt_csv=True, evidence=evidence)
+            atomic_json(
+                raw_folder(folder) / "source-integrity.json",
+                {
+                    **evidence,
+                    "complete": not problem,
+                    "warning": problem,
+                    "stop_code": original.summary.get("stop_code", ""),
+                    "stop_reason": original.summary.get("stop_reason", ""),
+                },
+            )
+        else:
+            problem = "；".join(filter(None, (recording_problem(summary), capture_warning(summary))))
         write_description(
             folder,
             "原始记录不完整或未核实，已导出可用数据"
@@ -671,7 +725,26 @@ def convert_analysis(
         return result
 
 
-def export_analysis(source: Path, destination: Path) -> Path:
+def validate_final_checkpoint(folder: Path, committed: int, segments: int) -> None:
+    """Recheck the whole published file set once, after binary and CSV workers have drained."""
+    from lab_control.storage.recording_source import segment_paths
+
+    raw = raw_folder(folder)
+    checkpoint = _read_json(raw / CHECKPOINT, {})
+    paths = segment_paths(raw)
+    if len(paths) != segments or checkpoint.get("last_segment", segments) != segments:
+        raise ValueError("原始片段与分析检查点不一致")
+    if checkpoint.get("frames") != committed or checkpoint.get("sequence") != committed:
+        raise ValueError("分析检查点与最终已提交帧数不一致")
+    files = checkpoint.get("files", {})
+    if not files or not any(name.startswith("数据_") for name in files):
+        raise ValueError("分析检查点缺少数据 CSV")
+    for name, info in files.items():
+        if not _owned(name) or (folder / name).stat().st_size != info["offset"]:
+            raise ValueError(f"{name} 与最终分析检查点长度不一致")
+
+
+def export_analysis(source: Path, destination: Path, *, cancel=None) -> Path:
     """Offline export into a new, disjoint directory; never changes the source."""
     source, destination = Path(source).resolve(), Path(destination).resolve()
     if (
@@ -707,7 +780,7 @@ def export_analysis(source: Path, destination: Path) -> Path:
         },
     )
     try:
-        convert_analysis(destination, source=source)
+        convert_analysis(destination, source=source, cancel=cancel)
     except Exception as exc:
         write_description(destination, "分析 CSV 生成失败", error=str(exc))
         raise

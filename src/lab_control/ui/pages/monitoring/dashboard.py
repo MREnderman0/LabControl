@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+import time
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -71,6 +73,11 @@ class MonitoringDashboard(QWidget):
         self._timed_stop_timer.setSingleShot(True)
         self._timed_stop_timer.timeout.connect(self._stop_timed_sampling)
         self._timed_task_refs: dict[str, Any] = {}
+        self._started_tasks: dict[str, Any] = {}
+        self._hidden_state: tuple = ()
+        self._timing_migrated: set[str] = set()
+        self._slot_revision = -1
+        self._slot_labels: dict[tuple[str, str], str] = {}
         self._checking_inputs = False
         self._preparation_generation = 0
         self._timed_duration = 0
@@ -95,7 +102,9 @@ class MonitoringDashboard(QWidget):
         self.duration_input.setObjectName("samplingDuration")
         self.duration_input.setPlaceholderText("留空不定时")
         self.duration_input.setFixedWidth(112)
-        self.duration_input.setToolTip("输入 1～2,147,483 秒的正整数；留空表示不启用定时停止。")
+        self.duration_input.setToolTip(
+            "各设备从记录目录准备完成后分别计时。输入 1～2,147,483 秒，留空表示不定时。"
+        )
         toolbar.addWidget(self.duration_input)
         toolbar.addWidget(QLabel("秒"))
         toolbar.addSpacing(8)
@@ -106,7 +115,7 @@ class MonitoringDashboard(QWidget):
         layout.addLayout(toolbar)
         self.grid = ResponsiveGrid()
         layout.addWidget(self.grid, 1)
-        controller.refreshed.connect(self.refresh)
+        controller.refreshed.connect(self._refresh_visible)
         controller.monitoring_interval_changed.connect(self._sync_interval_from_timing)
         self.refresh()
 
@@ -194,7 +203,7 @@ class MonitoringDashboard(QWidget):
         self.preferences[key] = saved
         return saved
 
-    def _spec_for(self, record: dict[str, Any]) -> dict[str, Any] | None:
+    def _spec_for(self, record: dict[str, Any], task: dict | None = None) -> dict[str, Any] | None:
         if instrument_category(record) == "signal_generator" or not surface_applicable(record, "monitoring"):
             return None
         device_id = record["id"]
@@ -211,13 +220,16 @@ class MonitoringDashboard(QWidget):
         # once when no device timing exists, then make the device timing key
         # canonical so both pages keep reading the same value afterwards.
         timing_key = f"monitor-timing/{recording_mode}/{device_id}"
-        stored_timing = self.controller.runtime.repository.load_workspace(timing_key, None)
-        memory_timing = self.controller.runtime.monitoring_preferences.get(timing_key)
-        has_timing = any(
-            isinstance(entry, dict) and ("interval" in entry or entry.get("cadence") == "fastest")
-            for entry in (stored_timing, memory_timing)
-        )
-        if not has_timing and ("interval" in saved or saved.get("cadence") == "fastest"):
+        preferences = self.controller.runtime.monitoring_preferences
+        if timing_key not in preferences:
+            preferences[timing_key] = self.controller.runtime.repository.load_workspace(timing_key, {})
+        stored = preferences[timing_key]
+        has_timing = isinstance(stored, dict) and ("interval" in stored or stored.get("cadence") == "fastest")
+        if (
+            timing_key not in self._timing_migrated
+            and not has_timing
+            and ("interval" in saved or saved.get("cadence") == "fastest")
+        ):
             try:
                 save_monitoring_interval(
                     self.controller,
@@ -229,8 +241,11 @@ class MonitoringDashboard(QWidget):
                 )
             except (TypeError, ValueError, DeviceError):
                 pass
+        self._timing_migrated.add(timing_key)
         try:
-            interval = float(monitoring_options(self.controller, device_id, recording_mode)["interval"])
+            interval = float(
+                monitoring_options(self.controller, device_id, recording_mode, task=task)["interval"]
+            )
         except Exception:
             interval = 1.0
         # Once migrated, device timing is authoritative even when a slot's
@@ -243,6 +258,13 @@ class MonitoringDashboard(QWidget):
         serial = identity.get("serial", "")
         details = " · ".join(value for value in (maker, model, serial) if value) or device_label(record)
         slot = record.get("slots", {}).get(recording_mode, "")
+        slots = self.controller.runtime.repository.function_slots
+        if slots.names_revision != self._slot_revision:
+            self._slot_labels.clear()
+            self._slot_revision = slots.names_revision
+        slot_key = (recording_mode, slot)
+        if slot_key not in self._slot_labels:
+            self._slot_labels[slot_key] = slots.label(slot, recording_mode)
         category = instrument_category(record)
         category_label = CATEGORY_LABELS.get(category, category)
         clean_title = (
@@ -263,7 +285,7 @@ class MonitoringDashboard(QWidget):
             "category_label": category_label,
             "identity": details,
             "slot": slot,
-            "slot_label": self.controller.runtime.repository.function_slots.label(slot, recording_mode),
+            "slot_label": self._slot_labels[slot_key],
             "enabled": bool(saved.get("enabled", True)),
             "interval": interval,
             "recording_mode": recording_mode,
@@ -288,14 +310,38 @@ class MonitoringDashboard(QWidget):
                 spec["interval"] = interval
         self._persist()
 
-    def refresh(self) -> None:
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def _refresh_visible(self) -> None:
+        tasks = self.controller.acquisition_tasks()
+        if not self.isVisible():
+            # Keep lifecycle changes current even when the overview is in a hidden stack.
+            state = tuple(
+                (
+                    key,
+                    value.get("connectionState"),
+                    value.get("activeTask"),
+                    tasks.get(key, {}).get("stopping"),
+                )
+                for key, value in self.controller.states.items()
+            )
+            if state == self._hidden_state:
+                return
+            self._hidden_state = state
+        self.refresh(tasks)
+
+    def refresh(self, tasks: dict | None = None) -> None:
+        if tasks is None:
+            tasks = self.controller.acquisition_tasks(fresh=True)
         if self.mode != self.controller.mode:
             self.mode = self.controller.mode
             self._load_preferences()
         specs = []
         connected = self.controller.connected_records()
         for record in connected:
-            spec = self._spec_for(record)
+            spec = self._spec_for(record, tasks.get(record["id"], {}))
             if spec is not None:
                 specs.append(spec)
         active_ids = {spec["device_id"] for spec in specs}
@@ -316,7 +362,7 @@ class MonitoringDashboard(QWidget):
                 card = existing_card
                 card.set_spec(spec)
             grouped.setdefault(spec["category"], []).append(card)
-            card.refresh()
+            card.refresh(tasks.get(spec["device_id"], {}))
         for category, group in list(self.groups.items()):
             if category not in grouped:
                 group.hide()
@@ -350,11 +396,13 @@ class MonitoringDashboard(QWidget):
                 group.show()
             ordered_groups.append(group)
         self.grid.set_items(ordered_groups)
-        self._update_button()
+        self._update_button(tasks)
         self._update_counts()
 
     def _update_counts(self):
-        connected = len(self.controller.connected_records())
+        connected = sum(
+            s.get("connectionState") in {"connected", "busy"} for s in self.controller.states.values()
+        )
         checked = sum(card.enabled.isChecked() for card in self.cards.values())
         self.hint.setText(f"已连接 {connected} 台 · 可参与采样 {len(self.cards)} 台 · 已勾选 {checked} 台")
 
@@ -653,27 +701,36 @@ class MonitoringDashboard(QWidget):
 
     def _begin_recordings(self, grouped, batch, duration):
         started_tasks: dict[str, Any] = {}
+        service = self.controller.runtime.monitoring
+        tasks = service.snapshots()
         for device_id, requests, interval, recording_mode in grouped:
             try:
                 record = self.controller.records[device_id]
                 if not mode_applicable(record, recording_mode):
                     raise DeviceError("此设备没有可用的监测模式", "unsupported")
-                options = monitoring_options(self.controller, device_id, recording_mode)
+                options = monitoring_options(
+                    self.controller, device_id, recording_mode, task=tasks.get(device_id, {})
+                )
                 options["interval"] = interval
                 options["record_interval"] = None
-                self.controller.start_monitoring(
-                    device_id,
-                    requests,
-                    **options,
-                    mode=recording_mode,
-                    recording=True,
-                    batch=batch,
-                )
-                task = self.controller.runtime.monitoring.tasks.get(device_id)
-                if task is not None and task.running:
-                    started_tasks[device_id] = task
+                with service.lock:
+                    existing = service.tasks.get(device_id)
+                    if existing and existing.running and not existing.watch_owned:
+                        raise DeviceError("已有独立监测任务，本次跳过", "task_busy")
+                    self.controller.start_monitoring(
+                        device_id,
+                        requests,
+                        **options,
+                        mode=recording_mode,
+                        recording=True,
+                        batch=batch,
+                    )
+                    task = service.tasks.get(device_id)
+                    if task is not None and task.running:
+                        started_tasks[device_id] = task
             except Exception as exc:
                 self.controller.message.emit(f"{self.controller.records[device_id]['adapterId']}：{exc}")
+        self._started_tasks = started_tasks
         if duration is None:
             self._cancel_timed_stop()
         elif started_tasks:
@@ -689,9 +746,13 @@ class MonitoringDashboard(QWidget):
         self._preparation_generation += 1
         self._checking_inputs = False
         self._cancel_timed_stop()
-        for device_id in tuple(self.cards):
-            if self.controller.runtime.monitoring.snapshots().get(device_id, {}).get("running"):
-                self.controller.watch(self.controller.runtime.monitoring.stop(device_id))
+        service = self.controller.runtime.monitoring
+        with service.lock:
+            for device_id, expected in self._started_tasks.items():
+                current = service.tasks.get(device_id)
+                if current is not None and current is expected and current.running:
+                    self.controller.watch(service.stop(device_id))
+        self._started_tasks.clear()
         self._update_button()
 
     def _parse_duration(self) -> int | None:
@@ -708,7 +769,7 @@ class MonitoringDashboard(QWidget):
     def _schedule_timed_stop(self, tasks: dict[str, Any], duration: int) -> None:
         self._timed_task_refs = dict(tasks)
         self._timed_duration = duration
-        self._timed_stop_timer.start(duration * 1000)
+        self._timed_stop_timer.start(50)
 
     def _cancel_timed_stop(self) -> None:
         if self._timed_stop_timer.isActive():
@@ -719,26 +780,43 @@ class MonitoringDashboard(QWidget):
     def _stop_timed_sampling(self) -> None:
         tasks = self._timed_task_refs
         duration = self._timed_duration
-        self._timed_task_refs = {}
-        self._timed_duration = 0
         stopped = 0
+        waiting = {}
+        delay = float(duration)
         monitoring = self.controller.runtime.monitoring
-        for device_id, expected in tasks.items():
-            current = monitoring.tasks.get(device_id)
-            if current is expected and current.running:
-                self.controller.watch(monitoring.stop(device_id))
-                stopped += 1
+        with monitoring.lock:
+            for device_id, expected in tasks.items():
+                current = monitoring.tasks.get(device_id)
+                if current is None or current is not expected or not current.running:
+                    continue
+                if current.recording_preparation is not None:
+                    remaining = 0.05
+                elif current.recording and current.recording_started_at:
+                    remaining = current.recording_started_at + duration - time.monotonic()
+                else:
+                    continue
+                if remaining > 0:
+                    waiting[device_id] = expected
+                    delay = min(delay, remaining)
+                else:
+                    self.controller.watch(monitoring.stop(device_id))
+                    stopped += 1
+        self._timed_task_refs = waiting
+        if waiting:
+            self._timed_stop_timer.start(max(1, math.ceil(delay * 1000)))
+        else:
+            self._timed_duration = 0
         if stopped:
             self.controller.message.emit(f"已达到定时 {duration} 秒，已停止 {stopped} 台设备采样。")
         self._update_button()
 
-    def _update_button(self) -> None:
+    def _update_button(self, tasks: dict | None = None) -> None:
         if self._checking_inputs:
             self.sample_button.setText("取消通道检查")
             self.sample_button.setEnabled(True)
             self.sample_button.setToolTip("正在读取示波器当前会话的已配置通道")
             return
-        active, stopping = self._sampling_state()
+        active, stopping = self._sampling_state(tasks)
         self.sample_button.setText(
             "停止采样" if active else f"正在停止（{len(stopping)} 台）…" if stopping else "一键开始采样"
         )
@@ -750,9 +828,14 @@ class MonitoringDashboard(QWidget):
             else ""
         )
 
-    def _sampling_state(self) -> tuple[bool, list[str]]:
-        tasks = self.controller.runtime.monitoring.snapshots()
-        active = any(tasks.get(device_id, {}).get("running") for device_id in self.cards)
+    def _sampling_state(self, tasks: dict | None = None) -> tuple[bool, list[str]]:
+        if tasks is None:
+            tasks = self.controller.acquisition_tasks(fresh=True)
+        active = any(
+            tasks.get(key, {}).get("running")
+            and tasks[key].get("monitoring_context_id") == task.monitoring_context_id
+            for key, task in self._started_tasks.items()
+        )
         stopping = [
             device_id
             for device_id, card in self.cards.items()

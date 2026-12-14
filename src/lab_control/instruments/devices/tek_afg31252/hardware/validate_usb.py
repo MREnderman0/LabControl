@@ -529,7 +529,9 @@ class Acceptance:
         self.report["errors_before_restore"] = self.errors()
         if self.app.sessions.sessions[self.device_id].state == "degraded":
             self.app.sessions.disconnect(self.device_id)
-            self.app.connect(self.device_id, configure_acquisition=False).result(timeout=30)
+            self.app.connect(self.device_id, configure_acquisition=False, allow_auto_record=False).result(
+                timeout=30
+            )
         for guard in self.guards:
             guard.allow_settings = True
         actions: list[tuple[str, Callable[[], Any]]] = []
@@ -665,7 +667,9 @@ class Acceptance:
             self.report["stages"]["scan"] = "passed"
             self.device_id = self.app.add(self.config)
             self.report["identity"] = jsonable(
-                self.app.connect(self.device_id, configure_acquisition=False).result(timeout=30)
+                self.app.connect(self.device_id, configure_acquisition=False, allow_auto_record=False).result(
+                    timeout=30
+                )
             )
             self.report["stages"].update(identity="passed", connection="passed")
             self.report["environment"]["visa"] = str(self.app.visa.manager.visalib)
@@ -766,7 +770,9 @@ class Acceptance:
             for attempt in range(3):
                 self.app.sessions.disconnect(self.device_id)
                 identity = jsonable(
-                    self.app.connect(self.device_id, configure_acquisition=False).result(timeout=30)
+                    self.app.connect(
+                        self.device_id, configure_acquisition=False, allow_auto_record=False
+                    ).result(timeout=30)
                 )
                 snapshot = self.snapshot()
                 diff = differences(expected, snapshot)

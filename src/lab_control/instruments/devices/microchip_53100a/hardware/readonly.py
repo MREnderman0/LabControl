@@ -243,7 +243,7 @@ def run(config: ConnectionConfig, *, control: bool = False) -> Path:
 
         runtime.sessions.factory = factory
         device_id = runtime.add(config)
-        identity = runtime.connect(device_id, configure_acquisition=False).result()
+        identity = runtime.connect(device_id, configure_acquisition=False, allow_auto_record=False).result()
         report["identity"] = jsonable(identity)
         report["stages"].update(identity="passed", connection="passed", service_connection="passed")
         if identity.confidence == "usb_descriptor":

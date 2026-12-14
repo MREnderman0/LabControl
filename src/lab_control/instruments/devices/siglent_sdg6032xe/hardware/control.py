@@ -150,7 +150,9 @@ def verify(config: ConnectionConfig, folder: Path) -> dict:
         report["stages"][stage] = "passed"
         device_id = app.add(config)
         stage = "connection"
-        identity = app.connect(device_id, configure_acquisition=False).result(timeout=60)
+        identity = app.connect(device_id, configure_acquisition=False, allow_auto_record=False).result(
+            timeout=60
+        )
         report.update(identity=jsonable(identity), device_id=device_id)
         report["environment"]["visa"] = str(app.visa.manager.visalib)
         report["stages"].update(identity="passed", connection="passed")
@@ -250,7 +252,9 @@ def verify(config: ConnectionConfig, folder: Path) -> dict:
         stage = "reconnection"
         for attempt in range(3):
             app.sessions.disconnect(device_id)
-            actual_identity = app.connect(device_id, configure_acquisition=False).result(timeout=60)
+            actual_identity = app.connect(
+                device_id, configure_acquisition=False, allow_auto_record=False
+            ).result(timeout=60)
             actual = snapshot()
             differences = compare_snapshots(initial, actual)
             report["reconnections"].append(
@@ -281,7 +285,9 @@ def verify(config: ConnectionConfig, folder: Path) -> dict:
                 session = app.sessions.sessions.get(device_id)
                 if session and session.state in {"degraded", "error"}:
                     app.sessions.disconnect(device_id)
-                    app.connect(device_id, configure_acquisition=False).result(timeout=60)
+                    app.connect(device_id, configure_acquisition=False, allow_auto_record=False).result(
+                        timeout=60
+                    )
                 observed = snapshot()
                 report["recovery_observed_snapshot"] = observed
                 if pending:

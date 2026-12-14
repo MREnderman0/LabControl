@@ -163,7 +163,7 @@ def verify(
         )
         device = row["id"]
         app.inventory.select_resource(device, config.resource, follow_address=True)
-        app.connect(device, configure_acquisition=False).result()
+        app.connect(device, configure_acquisition=False, allow_auto_record=False).result()
         report["stages"][stage] = dict(state="passed")
         report["initial_status"] = jsonable(app.sessions.submit(device, "status").result())
         report["stages"]["parameter_read"] = dict(
@@ -189,7 +189,7 @@ def verify(
                     report["stages"]["stop"] = dict(state="failed", reason=str(exc))
                 finalization_stage = "reconnect"
                 app.sessions.disconnect(device)
-                identity = app.connect(device, configure_acquisition=False).result()
+                identity = app.connect(device, configure_acquisition=False, allow_auto_record=False).result()
                 again = jsonable(app.sessions.submit(device, "status").result())
                 matched = not again["errors"]
                 report["reconnected_snapshot"] = again

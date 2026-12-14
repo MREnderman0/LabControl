@@ -14,9 +14,10 @@ from typing import Annotated, Any, Literal
 import numpy as np
 from pydantic import Field
 
-from lab_control.domain.instruments import DeviceError, readable_serial
+from lab_control.domain.instruments import DeviceError, is_channel_overload, readable_serial
 from lab_control.domain.metrics import ExperimentRecordingIds, MetricParameters
 from lab_control.domain.processing import RecordedDevice
+from lab_control.domain.recording import CaptureIntegrity, capture_warning, recording_problem
 from lab_control.storage.layout import atomic_json, raw_folder
 from lab_control.storage.processing import check_cancel, fingerprints, iter_source_frames, source_paths
 from lab_control.storage.recording_catalog import RecordingCatalog, linked, read_json
@@ -99,6 +100,33 @@ class MetricStore:
             repository.db.execute(
                 "CREATE TABLE IF NOT EXISTS metric_results (id TEXT PRIMARY KEY, document TEXT NOT NULL)"
             )
+            repository.db.execute(
+                "CREATE TABLE IF NOT EXISTS recording_inspections "
+                "(id TEXT PRIMARY KEY, stamp TEXT NOT NULL, document TEXT NOT NULL)"
+            )
+
+    def cached_inspection(self, record, stamp):
+        """For listing only. Processing always revalidates the full source."""
+        with self.repository.lock:
+            row = self.repository.db.execute(
+                "SELECT stamp, document FROM recording_inspections WHERE id=?", (record.id,)
+            ).fetchone()
+        if row is None:
+            return None, "unverified"
+        if row[0] != self._inspection_key(record, stamp):
+            return None, "changed"
+        return json.loads(row[1]), "cached"
+
+    @staticmethod
+    def _inspection_key(record, stamp):
+        return digest([1, str(record.device.folder), record.device.metadata, record.device.summary, stamp])
+
+    def cache_inspection(self, record, stamp, info):
+        with self.repository.lock, self.repository.db:
+            self.repository.db.execute(
+                "INSERT OR REPLACE INTO recording_inspections VALUES (?, ?, ?)",
+                (record.id, self._inspection_key(record, stamp), json.dumps(info, allow_nan=False)),
+            )
 
     def records(self) -> tuple[dict[str, MetricRecord], set[str]]:
         records: dict[str, MetricRecord] = {}
@@ -170,8 +198,6 @@ class MetricStore:
             or (device.metadata["kind"] == "continuous" and not summary.get("binary_done"))
         ):
             raise DeviceError("记录尚未完成保存及转换", "recording_busy")
-        from lab_control.domain.recording import recording_problem
-
         return not recording_problem(summary)
 
     @staticmethod
@@ -184,10 +210,34 @@ class MetricStore:
             ]
         )
 
+    @staticmethod
+    def _events(device, cancel) -> CaptureIntegrity:
+        integrity = CaptureIntegrity()
+        events = raw_folder(device.folder) / "acquisition-events.jsonl"
+        if not events.is_file():
+            return integrity
+        with events.open(encoding="utf-8-sig") as stream:
+            for line in stream:
+                check_cancel(cancel)
+                details = json.loads(line)
+                if not isinstance(details, dict) or not isinstance(details.get("event"), str):
+                    raise DeviceError("采集结束证据损坏", "recording_unavailable")
+                event = details.pop("event")
+                timestamp = details.pop("timestamp", None)
+                if event == "acquisition_resumed" and timestamp:
+                    details.setdefault("resumed_at", timestamp)
+                if event == "acquisition_finished" and type(details.get("complete")) is not bool:
+                    raise DeviceError("采集完整性证据损坏", "recording_unavailable")
+                integrity.event(event, details)
+        if integrity.started and not integrity.finished:
+            raise DeviceError("采集尚无成功或失败的收尾证据", "recording_busy")
+        return integrity
+
     def inspect(self, record: MetricRecord, cancel: threading.Event) -> dict:
         device = record.device
         complete = self.ready(record)
         before = self.fingerprint(record, cancel)
+        integrity = self._events(device, cancel)
         count, channels, qualities = 0, set(), set()
         last_complete = None
         for frame in iter_source_frames(device):
@@ -215,49 +265,39 @@ class MetricStore:
                 channel = sample.get("channel")
                 data = np.asarray(sample["values"])
                 axis = sample.get("axis")
+                if type(channel) is not int or channel < 1:
+                    raise DeviceError("记录包含无效通道", "recording_unavailable")
+                channels.add(channel)
+                if is_channel_overload(sample.get("quality"), data, axis, sample.get("metadata", {})):
+                    # Keep the missing channel in scope even when it has no numeric points.
+                    continue
                 if (
-                    type(channel) is not int
-                    or channel < 1
-                    or sample.get("quality") not in {"good", "simulated"}
+                    sample.get("quality") not in {"good", "simulated"}
                     or not data.size
                     or not np.isfinite(data).all()
                     or (axis is not None and (np.size(axis) != data.size or not np.isfinite(axis).all()))
                 ):
                     raise DeviceError("记录包含无效通道、数值或质量", "recording_unavailable")
-                channels.add(channel)
                 qualities.add(sample["quality"])
+            integrity.frame(frame)
         if not count:
             raise DeviceError("记录没有有效帧", "empty_recording")
-        if last_complete is False:
+        evidence = integrity.snapshot()
+        evidence["discarded_frames"] = device.summary.get("discarded_frames", 0)
+        if last_complete is False or capture_warning(evidence) or device.summary.get("complete") is False:
             complete = False
-        events = raw_folder(device.folder) / "acquisition-events.jsonl"
-        if events.is_file():
-            started, finished = False, False
-            with events.open(encoding="utf-8") as stream:
-                for line in stream:
-                    check_cancel(cancel)
-                    event = json.loads(line)
-                    if not isinstance(event, dict):
-                        raise DeviceError("采集结束证据损坏", "recording_unavailable")
-                    if event.get("event") == "acquisition_interrupted":
-                        complete = False
-                    if event.get("event") == "acquisition_started":
-                        started = True
-                    if event.get("event") == "acquisition_finished":
-                        finished = True
-                        if type(event.get("complete")) is not bool:
-                            raise DeviceError("采集完整性证据损坏", "recording_unavailable")
-                        complete = complete and event["complete"]
-            if started and not finished:
-                raise DeviceError("采集尚无成功或失败的收尾证据", "recording_busy")
         if self.fingerprint(record, cancel) != before:
             raise DeviceError("检查期间原始数据发生变化", "source_changed")
         return {
+            **evidence,
             "fingerprint": before,
             "channels": sorted(channels),
             "frames": count,
             "complete": complete,
-            "quality": "simulated" if "simulated" in qualities else "good",
+            "recording_status": device.summary.get("recording_status", "complete" if complete else "partial"),
+            "stop_code": device.summary.get("stop_code", ""),
+            "stop_reason": device.summary.get("stop_reason", ""),
+            "quality": "simulated" if "simulated" in qualities else "good" if qualities else "overload",
         }
 
     def index(self, record: MetricRecord, path: Path, result: dict) -> None:

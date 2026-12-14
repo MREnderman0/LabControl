@@ -36,6 +36,7 @@ from lab_control.domain.voltage_waveform_metrics import VOLTAGE_WAVEFORM_STATIST
 from lab_control.instruments.registry import DEVICE_DEFINITIONS
 from lab_control.storage.agent_ledger import ACTIVE
 from lab_control.storage.processing import iter_source_frames
+from lab_control.storage.raw_validation import archive_digest
 
 
 class Parameters(MetricParameters):
@@ -374,6 +375,14 @@ def test_automatic_and_offline_discovery(metrics, frames):
     assert service.get_processing_result(client, grant, done["result_id"])["complete"]
 
 
+def publish_mock_archive(path):
+    """Simulate a producer publishing a revised archive with its new checksum."""
+    summary_path = path.with_name("summary.json")
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary["archive_sha256"] = archive_digest(path)
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+
+
 def test_saved_experiment_preserves_record_order_and_rechecks_all_sources(metrics, monkeypatch):
     runtime, service, client, grant, device, profile, calls = metrics
     adapter = "rs.rtm3004"
@@ -403,6 +412,7 @@ def test_saved_experiment_preserves_record_order_and_rechecks_all_sources(metric
         changed = {name: arrays[name] for name in arrays.files}
     changed["values_0"] = changed["values_0"] + 2.0
     np.savez_compressed(path, **changed)
+    publish_mock_archive(path)
     second = process("saved-series-changed")
     updated = service.get_processing_result(client, grant, second["result_id"])
     assert second["result_id"] != first["result_id"] and calls == [newer, newer]
@@ -638,6 +648,9 @@ def test_changed_raw_values_do_not_reuse_result(metrics):
         changed = {name: arrays[name] for name in arrays.files}
     changed["values_0"] = changed["values_0"] + 1.0
     np.savez_compressed(path, **changed)
+    corrupt = settle(service, client, grant, process_record(metrics, record_id))
+    assert corrupt["code"] == "recording_unavailable" and len(calls) == 1
+    publish_mock_archive(path)
     second = settle(service, client, grant, process_record(metrics, record_id))
     assert second["state"] == "completed", second
     assert second["result_id"] != done["result_id"] and len(calls) == 2
@@ -836,6 +849,13 @@ def test_validation_is_background_and_queued_cancellation_skips_algorithm(metric
             with pytest.raises(DeviceError, match="通道"):
                 service.stop_task(client, limited, queued["id"], "stop-with-limited-grant")
         stopped = service.stop_task(client, grant, queued["id"], "cancel-queued")
+        assert queued["id"] not in service.metrics.pending
+        assert (
+            service.metrics.store.resolve(second_record).capture_folder
+            not in service.repository.record_access.held
+        )
+        assert settle(service, client, grant, stopped)["state"] == "completed"
+        assert settle(service, client, grant, queued)["state"] == "cancelled"
     finally:
         release.set()
     assert settle(service, client, grant, first)["state"] == "completed"
@@ -860,7 +880,7 @@ def test_mcp_new_tools_flow(metrics):
     async def flow():
         async with remote_client(config, True) as client:
             tools = (await client.list_tools()).tools
-            assert len(tools) == 27
+            assert len(tools) == 28 and "get_live_state" in {tool.name for tool in tools}
             scope = {"grant_id": grant, "device_id": device}
             result = await client.call_tool("get_processing_capabilities", scope)
             assert result.structured_content["data"]["supported"]

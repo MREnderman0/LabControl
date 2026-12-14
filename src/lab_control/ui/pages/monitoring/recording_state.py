@@ -7,6 +7,7 @@ from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QToolButton, QWidget
 
+from lab_control.domain.recording import capture_warning, recording_problem
 from lab_control.ui.styles import tokens as tk
 
 
@@ -35,8 +36,10 @@ def recording_save_notice(task: dict[str, Any]) -> str:
         message = "原始数据保存未完成：" + str(state["error"])
     elif state.get("csv_error"):
         message = "分析 CSV 生成失败（已提交的原始数据保留）：" + str(state["csv_error"])
-    elif paused := state.get("pause_reason") or state.get("paused"):
+    elif paused := recording_problem(state):
         message = f"记录不完整 · 已提交 {state.get('committed', 0)} 帧 · {paused}"
+    elif state.get("binary_done") and state.get("committed") == 0:
+        message = "没有生成有效数据 CSV"
     elif not state.get("binary_done"):
         message = (
             ("记录中" if task.get("recording") else "记录收尾中")
@@ -48,6 +51,8 @@ def recording_save_notice(task: dict[str, Any]) -> str:
         message = "原始数据已保存 · 分析 CSV 生成中"
     else:
         message = "原始数据已保存 · 分析 CSV 已完成"
+    if warning := capture_warning(state):
+        message = f"记录不完整 · {warning}\n{message}"
     if state.get("capacity_warning") and not state.get("binary_done"):
         message += "\n" + state["capacity_warning"]
     if state.get("folder"):

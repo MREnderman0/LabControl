@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from contextlib import nullcontext
 from typing import Any
 
 from lab_control.domain.connections import ConnectionConfig
@@ -15,6 +17,13 @@ from .protocol import BAUD_RATE, read_framed
 
 class Jw8105SerialTransport(SerialTransport):
     """115200 8N1 byte transport with length-delimited JW8105 frames."""
+
+    _ready_at = 0.0
+
+    def acquisition_timeout(self):
+        # Fixed-size module replies use the configured serial deadline. Do not
+        # reconfigure the PL2303 twice per frame or stretch a lost reply to 10s.
+        return nullcontext()
 
     def __init__(self, port: str, timeout: float) -> None:
         try:
@@ -36,14 +45,25 @@ class Jw8105SerialTransport(SerialTransport):
     @measured("query")
     def query_frame(self, payload: bytes) -> bytes:
         try:
+            # Give the bridge and module time to turn around between requests.
+            # No request, including a failed control, is ever replayed here.
+            delay = self._ready_at - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
             self.write(payload)
-            return read_framed(self._read_exact)
+            frame = read_framed(self._read_exact)
+            self._ready_at = time.monotonic() + 0.025
+            return frame
         except DeviceError as exc:
             # A timed-out binary exchange leaves the byte boundary unknown.
             # Do not keep the serial handle open with a possibly poisoned
             # bridge buffer; the next operation must explicitly reconnect.
             if exc.code in {"timeout", "disconnected"}:
                 self.close()
+                if len(payload) >= 5:
+                    raise DeviceError(
+                        f"JW8105 模块 {payload[1]}，命令 0x{payload[3:5].hex()}，{exc}", exc.code
+                    ) from exc
             raise
 
 

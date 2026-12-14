@@ -267,10 +267,10 @@ def test_stability_query_spacing_survives_variable_worker_latency(tmp_path, monk
     runner.snapshot = lambda: dict(runner.initial)
     runner.app = SimpleNamespace(
         sessions=SimpleNamespace(disconnect=lambda value: disconnected.append(value)),
-        connect=lambda value, *, configure_acquisition: SimpleNamespace(
+        connect=lambda value, *, configure_acquisition, allow_auto_record: SimpleNamespace(
             result=lambda timeout: (
                 {"serial": "TEST"}
-                if not configure_acquisition
+                if not configure_acquisition and not allow_auto_record
                 else pytest.fail("Read-only reconnect must skip setup")
             )
         ),

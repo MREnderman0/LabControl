@@ -135,7 +135,7 @@ def verify(resource, serial, channel):
                 return adapter
 
             app.sessions.factory = audited_factory
-            ident = app.connect(key, configure_acquisition=False).result(90)
+            ident = app.connect(key, configure_acquisition=False, allow_auto_record=False).result(90)
             if ident.serial != serial or ident.model.upper() != MODEL.upper():
                 raise DeviceError("Live identity mismatch", "identity_conflict")
             report["identity"] = jsonable(ident)

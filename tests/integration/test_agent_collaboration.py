@@ -175,7 +175,14 @@ def test_sdk_http_without_token_enforces_origin_and_grants(experiment):
     async def run():
         async with remote_client({"url": url}, True) as remote:
             listed = await remote.list_tools()
-            assert len(listed.tools) == 27 and "save_frame" in {tool.name for tool in listed.tools}
+            assert len(listed.tools) == 28 and "save_frame" in {tool.name for tool in listed.tools}
+            tools = {tool.name: tool for tool in listed.tools}
+            assert not tools["preview_change"].annotations.read_only_hint
+            assert "read_parameters" in tools["preview_change"].description
+            assert "data.id" in tools["acquire_once"].description
+            live = await remote.call_tool("get_live_state", {"grant_id": grant})
+            assert live.structured_content["data"]["devices"][0]["device_id"] == device
+            assert live.structured_content["data"]["tasks"] == []
             runtime.bind_slot(device, "oscilloscope:1", "general")
             slots = await remote.call_tool("list_slots", {"grant_id": grant})
             assert not slots.is_error
@@ -394,7 +401,9 @@ def test_stdio_connector_has_only_protocol_stdout(experiment, tmp_path):
         )
         async with Client(parameters, read_timeout_seconds=10) as client:
             listed = (await client.list_tools()).tools
-            assert len(listed) == 28 and {"save_frame", "download_frame"} <= {tool.name for tool in listed}
+            assert len(listed) == 29 and {"save_frame", "download_frame", "get_live_state"} <= {
+                tool.name for tool in listed
+            }
             result = await client.call_tool("get_server_info", {})
             assert not result.is_error and result.structured_content["data"]["simulation"]
 

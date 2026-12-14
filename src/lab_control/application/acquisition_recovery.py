@@ -14,6 +14,7 @@ from lab_control.instruments.registry import requires_manual_connection
 
 if TYPE_CHECKING:
     from lab_control.application.sessions import DeviceSession, SessionManager
+    from lab_control.discovery.enumeration import Enumeration
     from lab_control.domain.connections import ConnectionConfig
     from lab_control.domain.instruments import DeviceIdentity
     from lab_control.storage.recording import Recording
@@ -68,15 +69,46 @@ def retry_delay(attempts: int, *, network: bool) -> float:
     return schedule[min(max(attempts - 1, 0), len(schedule) - 1)]
 
 
-def require_present(config: ConnectionConfig) -> None:
+def require_present(
+    config: ConnectionConfig,
+    *,
+    enumeration: Enumeration | None = None,
+    cancelled: threading.Event | None = None,
+) -> None:
     from lab_control.discovery.providers import VendorSdkDiscoveryProvider
     from lab_control.domain.connections import canonical_resource
+    from lab_control.instruments.registry import DEVICE_DEFINITIONS
 
-    resources = VendorSdkDiscoveryProvider((config,)).enumerate()
-    if not any(
-        canonical_resource(item.config.resource) == canonical_resource(config.resource) for item in resources
-    ):
+    definition = DEVICE_DEFINITIONS.get(config.adapter)
+    if definition and definition.discovery_lan_config:
+        # LAN devices are admitted through the bound lease and a fresh native ID.
+        return
+    provider = (
+        definition.discovery_factory()
+        if definition and definition.discovery_factory
+        else VendorSdkDiscoveryProvider((config,))
+    )
+    if enumeration is not None:
+        result = next(enumeration.collect((provider,), cancelled or threading.Event(), recovery=True), None)
+        if result is None:
+            raise DeviceError("设备枚举已取消", "recovery_cancelled")
+        _, resources, error = result
+        if error:
+            if getattr(error, "code", "") in {"enumeration_busy", "enumeration_timeout"}:
+                raise DeviceError(str(error), "device_not_present") from error
+            raise error
+    else:
+        # Optional drivers may be absent during a general scan. A targeted
+        # reconnect must distinguish that failure from an unplugged module.
+        resources = getattr(provider, "enumerate_for_recovery", provider.enumerate)()
+    endpoint = canonical_resource(config.resource)
+    matches = [item.config for item in resources if canonical_resource(item.config.resource) == endpoint]
+    if not matches:
         raise DeviceError(f"SDK 枚举中未发现 {config.resource}", "device_not_present")
+    if config.expected_serial and any(
+        item.expected_serial and item.expected_serial != config.expected_serial for item in matches
+    ):
+        raise DeviceError("枚举设备的序列号与原连接不一致", "identity_conflict")
 
 
 @dataclass
@@ -93,7 +125,7 @@ class Recovery:
     ready: bool = False
     cancelled: threading.Event = field(default_factory=threading.Event)
     network: bool = False
-    discovered_resource: str = ""
+    discovery_run: str = ""
 
     def failed(self, error: BaseException) -> None:
         self.error, self.code = str(error), getattr(error, "code", "device_error")
@@ -118,15 +150,24 @@ class Recovery:
 class AcquisitionRecovery:
     def __init__(self, manager: SessionManager) -> None:
         self.manager = manager
+        self.enumeration: Enumeration | None = None
         self.serial_route: Callable[[DeviceSession], ConnectionConfig] | None = None
         self.serial_verified: Callable[[DeviceSession, ConnectionConfig, DeviceIdentity], None] | None = None
         self.network_route: Callable[[DeviceSession], ConnectionConfig] | None = None
         self.verify_move: Callable[[DeviceSession, ConnectionConfig, DeviceIdentity], None] | None = None
 
     def event(
-        self, session: DeviceSession, recovery: Recovery, event: str, recording: Recording | None = None
+        self,
+        session: DeviceSession,
+        recovery: Recovery,
+        event: str,
+        recording: Recording | None = None,
+        *,
+        resumed_at: str = "",
     ) -> None:
         details = recovery.snapshot()
+        if resumed_at:
+            details["resumed_at"] = resumed_at
         self.manager.audit.try_record(event, device_id=session.device_id, recovery=details)
         if recording is not None and not recording.error:
             recording.note_event(event, details)
@@ -157,6 +198,10 @@ class AcquisitionRecovery:
         original = session.identity
         if original is None:
             raise DeviceError("自动重连缺少原设备身份", "identity_conflict")
+        with manager.lock:
+            manager.require_session_leases(session)
+        if session.reconnect_admission:
+            session.reconnect_admission(None)
         recovery.attempts += 1
         recovery.network = bool(network_host(session.config.resource))
         with manager.lock:
@@ -203,7 +248,7 @@ class AcquisitionRecovery:
                     manager.leases.acquire(session.device_id, connection_claims(config), identified=True)
                     added_claims, previous_claims = new - old, old - new
                 if recovery.code == "device_not_present":
-                    require_present(config)
+                    require_present(config, enumeration=self.enumeration, cancelled=recovery.cancelled)
                 candidate = manager.factory(config)
             check()
             identity = identify_for_connection(candidate, original)
@@ -221,6 +266,8 @@ class AcquisitionRecovery:
                 raise DeviceError("重连设备序列号与配置不一致", "identity_conflict")
             if original.firmware_reference and identity.firmware_reference != original.firmware_reference:
                 raise DeviceError("重连设备固件与原采集会话不一致", "qualification_stale")
+            if session.reconnect_admission:
+                session.reconnect_admission(identity)
             if recovery.network and config.resource != session.config.resource and self.verify_move:
                 self.verify_move(session, config, identity)
             check()
@@ -238,8 +285,10 @@ class AcquisitionRecovery:
                 try:
                     prepare()
                 except Exception as exc:
+                    session.acquisition_setup_enabled = False
+                    session.acquisition_setup_failure = f"重连采集初始化未确认：{exc}"
                     raise DeviceError(
-                        f"重连采集初始化未确认：{exc}", "recovery_initialization_failed"
+                        session.acquisition_setup_failure, "recovery_initialization_failed"
                     ) from exc
             check()
             if config != session.config:
@@ -300,7 +349,7 @@ class AcquisitionRecovery:
         recording: Recording | None = None,
     ) -> MeasurementBatch:
         details = recovery.snapshot() | {"resumed_at": batch.timestamp}
-        self.event(session, recovery, "acquisition_resumed", recording)
+        self.event(session, recovery, "acquisition_resumed", recording, resumed_at=batch.timestamp)
         with self.manager.lock:
             session.recovery = None
             session.last_error = ""

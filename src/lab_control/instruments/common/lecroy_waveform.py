@@ -23,8 +23,7 @@ def response(raw: bytes) -> str:
     if value.upper().startswith("WARNING"):
         if "CURRENT REMOTE CONTROL INTERFACE" in value.upper():
             raise DeviceError(
-                "仪器远程接口与连接不匹配：请在 Utilities > Utilities Setup > Remote 选择 LXI (VXI-11)。"
-                + value,
+                "仪器远程接口与连接不匹配。TCPIP 对应 VICP，LXI 对应 VXI-11。请核对所选连接。" + value,
                 "remote_interface_mismatch",
             )
         raise DeviceError(value, "instrument_warning")
@@ -116,7 +115,7 @@ def waveform(raw: bytes, channel: int) -> Measurement:
         response(raw)  # Preserve interface-mismatch diagnosis for text errors.
         raise DeviceError("Missing waveform block", "parse_error")
     prefix = raw[:marker].strip()
-    if prefix and not re.fullmatch(rb"(?:C[1-4]:)?(?:WF|WAVEFORM)\s+ALL,?", prefix):
+    if prefix not in (b"", b"ALL,") and not re.fullmatch(rb"(?:C[1-4]:)?(?:WF|WAVEFORM)\s+ALL,?", prefix):
         raise DeviceError("Unexpected waveform response prefix", "parse_error")
     if prefix.startswith(b"C") and not prefix.startswith(f"C{channel}:".encode()):
         raise DeviceError("Waveform response belongs to another channel", "parse_error")

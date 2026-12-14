@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from lab_control.discovery.providers import SerialDiscoveryProvider
 from lab_control.discovery.serial_routes import policy, serial_routes
@@ -38,11 +38,28 @@ class SerialAutoConnect:
         if self.thread.ident is not None:
             self.thread.join()
 
+    def _ports(self):
+        # Use the same bounded enumerator as discovery. A timeout is not
+        # evidence that the port disappeared or permission to reuse a COM.
+        for _provider, ports, error in self.runtime.discovery.enumeration.collect(
+            (SerialDiscoveryProvider(),), self.stop
+        ):
+            if error:
+                raise DeviceError(f"无法枚举串口：{error}", "disconnected") from error
+            return ports
+        raise DeviceError("串口枚举已取消", "recovery_cancelled")
+
     def recovery_route(self, session):
         mode = policy(session.config.adapter)
+        if mode == "usb_bridge" or (
+            mode != "instrument_serial"
+            and session.config.transport == "serial"
+            and session.config.usb_instance_id
+        ):
+            return self.bridge_route(session.config)
         if mode != "instrument_serial":
             return session.config
-        routes = serial_routes(SerialDiscoveryProvider().enumerate(), self.runtime.inventory.all())
+        routes = serial_routes(self._ports(), self.runtime.inventory.all())
         matching = [
             c.config
             for c in routes.values()
@@ -56,13 +73,29 @@ class SerialAutoConnect:
             raise DeviceError("等待可核验的电子负载串口", "disconnected")
         return matching[0]
 
+    def bridge_route(self, config):
+        """The COM number can be reused while a model-only instrument is away."""
+        bridge = config.usb_instance_id
+        if not bridge:
+            raise DeviceError("无法核验原 USB 转接器，请手动选择串口", "manual_reconnect_required")
+        matches = [port.config.resource for port in self._ports() if port.config.usb_instance_id == bridge]
+        if not matches:
+            raise DeviceError("等待原 USB 转接器重新接入", "disconnected")
+        if len(matches) != 1:
+            raise DeviceError("多个串口使用同一 USB 转接器标识，请手动核对", "identity_conflict")
+        if canonical_resource(matches[0]) == canonical_resource(config.resource):
+            return config
+        return replace(config, resource=matches[0], aliases=())
+
     def verified_route(self, session, config, identity):
         from uuid import uuid4
 
         from lab_control.discovery.types import DiscoveryCandidate
 
         self.runtime.inventory.merge(
-            DiscoveryCandidate(config, "configured"),
+            DiscoveryCandidate(
+                config, "serial" if config.transport == "serial" and config.usb_instance_id else "configured"
+            ),
             uuid4().hex,
             identity,
             config.adapter,
@@ -73,7 +106,7 @@ class SerialAutoConnect:
     def run(self):
         while not self.stop.wait(1.5):
             try:
-                self.poll(SerialDiscoveryProvider().enumerate())
+                self.poll(self._ports())
             except Exception as exc:
                 if getattr(exc, "code", "") not in {
                     "scan_busy",
@@ -109,11 +142,20 @@ class SerialAutoConnect:
             if not policy(state.get("adapterId")):
                 continue
             endpoint = canonical_resource(state["resource"])
+            present = endpoint in by_port
+            if present and policy(state.get("adapterId")) == "usb_bridge":
+                with app.sessions.lock:
+                    active = app.sessions.sessions.get(state["stableDeviceId"])
+                    if active is None or active.session_id != state["sessionId"]:
+                        continue
+                    bridge = active.config.usb_instance_id
+                if bridge and by_port[endpoint].config.usb_instance_id != bridge:
+                    present = False
             failed = (
                 state.get("connectionState") == "error"
                 and state.get("resourceReleaseState") != "release_unconfirmed"
             )
-            if endpoint in by_port and not failed:
+            if present and not failed:
                 continue
             if (
                 state.get("recording")
@@ -124,7 +166,7 @@ class SerialAutoConnect:
                 continue  # Active acquisitions own their session and recovery.
             try:
                 if app.connections.owns(state["stableDeviceId"]):
-                    if endpoint in by_port:
+                    if present:
                         continue
                     cleanup = app.connections.serial_removed(state["stableDeviceId"])
                     if cleanup is None:

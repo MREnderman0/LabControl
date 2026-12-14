@@ -42,6 +42,7 @@ class WatchRuntime(QObject):
         self.metric_cache = {}
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="watch-metrics")
         self.recordings = {}
+        self.presets.row_locked = self.row_locked
         self.trends = {}
         self.listeners: tuple[WatchRecording, ...] = ()
         self.reported_errors = set()
@@ -65,6 +66,10 @@ class WatchRuntime(QObject):
         if slot not in self.slot_cache:
             self.slot_cache[slot] = store.label(slot, "general"), store.channel_names(slot, "general")
         return self.slot_cache[slot]
+
+    def row_locked(self, key):
+        run = self.recordings.get(key)
+        return bool(run and not run.done.is_set())
 
     def save(self, items):
         self.presets.save(items)
@@ -146,12 +151,20 @@ class WatchRuntime(QObject):
         self.listeners = ()
         for run in self.recordings.values():
             run.stop()
-        for run in self.recordings.values():
-            run.thread.join()
         self.views.clear()
         self.tick()
         self.closed = True
         self.worker.shutdown(wait=False, cancel_futures=True)
+
+    def wait_closed(self):
+        """Join after stopping all other acquisition tasks, off the GUI thread."""
+        errors = []
+        for run in self.recordings.values():
+            run.thread.join()
+            if run.error:
+                errors.append(RuntimeError(f"{run.preset.name} · {run.error} · {run.path.parent}"))
+        if errors:
+            raise ExceptionGroup("监视列表保存失败", errors)
 
     def catalog(self, dev):
         snap = self.ctl.runtime.sessions.capability_snapshot(dev)
@@ -287,7 +300,12 @@ class WatchRuntime(QObject):
                 period = max(
                     timing["interval"], (task.frame_interval or task.acquisition_seconds or 0) if task else 0
                 )
-                task_error = task.error if task else ""
+                task_error = (task.error or task.stop_reason or task.notice) if task else ""
+            state = self.ctl.states[dev]
+            if state.get("activeTask") == "continuous_acquisition":
+                task_error = ""
+            elif state.get("connectionState") in {"degraded", "recovering"}:
+                task_error = task_error or state.get("lastError") or "连接异常"
             direct = self.ctl.recorded_frame(dev)
             if direct and direct.get("session_id") == session_id:
                 batch = direct["batch"]
@@ -308,6 +326,9 @@ class WatchRuntime(QObject):
                 frames += (manual,)
             version = self.ctl.states[dev]["configurationVersion"]
             for row, spec in signals:
+                if task_error:
+                    self.status[row.id] = task_error
+                    continue
                 compatible = sorted(
                     (
                         f
@@ -331,7 +352,7 @@ class WatchRuntime(QObject):
                     key=lambda f: f.received_at,
                     reverse=True,
                 )
-                self.status[row.id] = task_error or "等待兼容数据"
+                self.status[row.id] = "等待兼容数据"
                 if not compatible:
                     if dev in self.errors:
                         self.status[row.id] = self.errors[dev]
@@ -361,6 +382,7 @@ class WatchRuntime(QObject):
             self.learned = {
                 r.id: self.learned[r.id]
                 for p in self.presets.items
+                if not self.row_locked(p.id)
                 for r in p.rows
                 if r.id in self.learned and (r.quantity, r.unit) != self.learned[r.id]
             }

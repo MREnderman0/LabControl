@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import math
+import sqlite3
+import struct
 import threading
 import time
+import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict, replace
@@ -21,6 +25,22 @@ from lab_control.domain.metrics import (
 from lab_control.storage.metric_results import MetricRecord, MetricStore, digest
 from lab_control.storage.processing import check_cancel, iter_source_frames
 
+SOURCE_ERRORS = (
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    EOFError,
+    sqlite3.DatabaseError,
+    zipfile.BadZipFile,
+    zlib.error,
+    struct.error,
+    IndexError,
+    OverflowError,
+)
+LIST_VERIFY_COUNT = 4
+LIST_VERIFY_BYTES = 8 * 1024 * 1024
+
 
 class MetricTasks:
     def __init__(self, service):
@@ -30,6 +50,7 @@ class MetricTasks:
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="metric-processing")
         self.capacity = 9  # One running job and at most eight waiting jobs.
         self.pending: dict[str, dict] = {}
+        self.listing = threading.Lock()
 
     def profiles(self, client, grant, device) -> tuple[MetricProfile, ...]:
         from lab_control.instruments.registry import DEVICE_DEFINITIONS
@@ -84,21 +105,73 @@ class MetricTasks:
         self.authorize(client, grant, record)
         if self.runtime._recording_path_active(record.capture_folder):
             raise DeviceError("记录仍在采集或收尾", "recording_busy")
-        info = self.store.inspect(record, cancel)
+        try:
+            before = self.store.stamp(record)
+            info = self.store.inspect(record, cancel)
+            if before != self.store.stamp(record):
+                raise DeviceError("检查期间原始数据发生变化", "source_changed")
+        except SOURCE_ERRORS as exc:
+            self._source_error(record, exc)
+            raise DeviceError("原始记录不可读取", "recording_unavailable") from exc
         self.authorize(client, grant, record, channels=info["channels"])
+        try:
+            self.store.cache_inspection(record, before, info)
+        except (OSError, sqlite3.Error) as exc:
+            self.service.repository.audit_sink.try_record("agent_inspection_cache_failed", error=str(exc))
         return info
 
-    def list_recordings(self, client, grant, device_id=""):
-        self.service.policy.require_grant(client, grant)
+    def _source_error(self, record, exc):
+        self.service.repository.audit_sink.try_record(
+            "agent_recording_unavailable", recording_id=record.id, error=str(exc)
+        )
+
+    def _verify_listing(self, client, grant, record):
+        """Use an idle metric worker. Never build a second queue of directory scans."""
+        access = self.service.repository.record_access
+        cancel = threading.Event()
+
+        def verify():
+            reserved = access.acquire(record.capture_folder)
+            try:
+                return self.inspect(client, grant, record, cancel)
+            finally:
+                access.release(reserved)
+
+        with self.service.lock:
+            if self.pending or self.service.closing or not self.listing.acquire(blocking=False):
+                raise DeviceError("校验队列正忙", "verification_pending")
+            try:
+                future = self.worker.submit(verify)
+            except Exception:
+                self.listing.release()
+                raise
+            future.add_done_callback(lambda _: self.listing.release())
+        try:
+            return future.result(timeout=5)
+        except TimeoutError as exc:
+            cancel.set()
+            raise DeviceError("记录校验未完成", "verification_pending") from exc
+
+    def list_recordings(self, client, grant, device_id="", recording_id="", limit=50, offset=0):
+        if not 1 <= limit <= 200 or offset < 0:
+            raise DeviceError("记录分页超出范围", "invalid_parameter")
+        scope = self.service.policy.require_grant(client, grant)
         records, conflicts = self.store.records()
         values = []
+        remaining, budget = LIST_VERIFY_COUNT, LIST_VERIFY_BYTES
         for record in records.values():
-            if device_id and record.device_id != device_id:
+            if (device_id and record.device_id != device_id) or (recording_id and recording_id != record.id):
                 continue
             try:
                 self.authorize(client, grant, record)
             except DeviceError:
                 continue
+            if offset:
+                offset -= 1
+                continue
+            if not limit:
+                break
+            limit -= 1
             value = {
                 "recording_id": record.id,
                 "device_id": record.device_id,
@@ -108,12 +181,43 @@ class MetricTasks:
             try:
                 if record.id in conflicts:
                     raise DeviceError("记录 ID 对应多个目录", "recording_conflict")
-                value.update(self.inspect(client, grant, record, threading.Event()), available=True)
+                if self.runtime._recording_path_active(record.capture_folder):
+                    raise DeviceError("记录仍在采集或收尾", "recording_busy")
+                stamp = self.store.stamp(record)
+                info, verification = self.store.cached_inspection(record, stamp)
+                value["verification"] = verification
+                if info is None:
+                    size = sum(item[1] for item in stamp)
+                    if not recording_id and (remaining == 0 or budget < size):
+                        raise DeviceError("请按记录 ID 单独核验", "verification_required")
+                    remaining -= 1
+                    budget -= size
+                    info = self._verify_listing(client, grant, record)
+                    value["verification"] = "verified"
+                self.authorize(client, grant, record, channels=info["channels"])
+                value.update(info, available=True)
             except DeviceError as exc:
                 if exc.code in {"permission_denied", "grant_expired", "identity_conflict"}:
                     continue
+                if exc.code in {"verification_pending", "verification_required"} and not scope.get(
+                    "full_device_access"
+                ):
+                    continue
                 value.update(available=False, code=exc.code)
-            except (OSError, ValueError, KeyError, TypeError):
+                if exc.code == "empty_recording":
+                    summary = record.device.summary
+                    value.update(
+                        complete=False,
+                        frames=0,
+                        discarded_frames=summary.get("discarded_frames", 0),
+                        recording_status=summary.get("recording_status", "empty"),
+                        stop_code=summary.get("stop_code", ""),
+                    )
+                    # With no frames there is no verified channel set for the detailed reason.
+                    if scope.get("full_device_access"):
+                        value["stop_reason"] = summary.get("stop_reason", "")
+            except SOURCE_ERRORS as exc:
+                self._source_error(record, exc)
                 value.update(available=False, code="recording_unavailable")
             values.append(value)
         return values
@@ -220,11 +324,10 @@ class MetricTasks:
                 raise DeviceError("此处理项未声明自动采集", "capture_unsupported")
             plan = profile.capture(profile.capture_parameters.model_validate(capture_parameters))
             plan.validate()
-            plan = replace(plan, request=self.capture_request(client, grant, device, plan))
-            if device not in self.runtime.sessions.sessions:
-                raise DeviceError("请先通过 connect_device 连接设备", "disconnected")
+            expected = service._connected_session(device)
+            plan = replace(plan, request=self.capture_request(client, grant, device, plan, expected))
             if plan.mode == "finite" and plan.request.kind not in getattr(
-                self.runtime.sessions.sessions[device].adapter, "recorded_run_kinds", ()
+                expected.adapter, "recorded_run_kinds", ()
             ):
                 raise DeviceError("型号未提供有限采集入口", "capture_unsupported")
             channels = list(plan.request.channels)
@@ -241,7 +344,13 @@ class MetricTasks:
                     raise DeviceError("多条输入记录必须是同一设备的单帧记录", "invalid_parameter")
                 if self.runtime._recording_path_active(record.capture_folder):
                     raise DeviceError("记录仍在采集或收尾", "recording_busy")
-                if not self.store.ready(record) and not allow_partial:
+                # Early count stops used to be known only from the completion event.
+                # Keep returning a task ID and report that denial in the worker.
+                if (
+                    not self.store.ready(record)
+                    and not allow_partial
+                    and record.device.summary.get("stop_code") != "acquisition_stopped"
+                ):
                     raise DeviceError("记录不完整；处理项和请求须同时允许", "incomplete_recording")
             source_stamps = tuple(self.store.stamp(record) for record in records)
             # Until the worker verifies the actual frame channels, visibility is
@@ -278,9 +387,17 @@ class MetricTasks:
                 while reservations:
                     access.release(reservations.pop())
 
+            def release_job(ctx):
+                with service.lock:
+                    try:
+                        release_reservations()
+                    finally:
+                        self.pending.pop(ctx["task"]["id"], None)
+
             def start(ctx):
                 ctx.update(
                     cancel=threading.Event(),
+                    release_job=release_job,
                     metric_key=key,
                     source_stamps=source_stamps,
                     capture_channels=channels if plan else None,
@@ -310,16 +427,12 @@ class MetricTasks:
                     self.check(ctx)
                     current = records
                     if plan:
-                        record = self.capture(ctx, plan)
+                        record = self.capture(ctx, plan, expected)
                         current = (record,)
                         reservations.append(access.acquire(record.capture_folder))
                     return self.compute(ctx, current, profile, params, effective, allow_partial, force)
                 finally:
-                    with service.lock:
-                        try:
-                            release_reservations()
-                        finally:
-                            self.pending.pop(ctx["task"]["id"], None)
+                    release_job(ctx)
 
             try:
                 return service._task(client, grant, device, "process", request_id, payload, start)
@@ -351,7 +464,7 @@ class MetricTasks:
             if not self.service._persist(ctx):
                 raise DeviceError("任务状态无法持久保存，未继续计算", "task_persistence_failed")
 
-    def capture_request(self, client, grant, device, plan: CapturePlan):
+    def capture_request(self, client, grant, device, plan: CapturePlan, expected):
         request = {
             k: getattr(plan.request, k)
             for k in (
@@ -366,20 +479,25 @@ class MetricTasks:
             )
         }
         return self.service._request(
-            client, grant, device, "acquire" if plan.mode == "single" else "record", request
+            client,
+            grant,
+            device,
+            "acquire" if plan.mode == "single" else "record",
+            request,
+            expected=expected,
         )
 
-    def capture(self, ctx, plan):
+    def capture(self, ctx, plan, expected):
         service, task = self.service, ctx["task"]
         device = task["device_id"]
         self.update(ctx, phase="acquiring")
 
         def guard(session):
             self.check(ctx)
-            self.capture_request(task["client_id"], task["grant_id"], device, plan)
+            self.capture_request(task["client_id"], task["grant_id"], device, plan, expected)
 
         if plan.mode == "single":
-            session = self.runtime.sessions.sessions[device]
+            session = service._connected_session(device, expected)
             context = service.repository.new_save_context(
                 "general",
                 "single_frame",
@@ -388,23 +506,21 @@ class MetricTasks:
                 adapter_id=session.config.adapter,
                 resource=session.config.resource,
             )
-            if service._scope_waveform(device, plan.request):
-                read = service._single_read(
-                    task["client_id"], task["grant_id"], device, plan.request, ctx["cancel"], guard
-                )
-            else:
-                read = self.runtime.sessions.submit(device, "acquire", plan.request, before_io=guard)
+            read = service._submit_frame(
+                ctx, task["client_id"], task["grant_id"], device, session, plan.request, guard
+            )
             batch = read.result()
             self.runtime.monitoring._validate_saved_batch(batch)
             self.update(ctx, phase="saving")
             folder = service.repository.export(batch, context=context)
         else:
-            with service.lock:
+            with service.lock, self.runtime.sessions.lock:
                 self.check(ctx)
+                session = service._connected_session(device, expected)
                 future = self.runtime.sessions.start_acquisition(
                     device, plan.request, count=plan.count, interval=plan.interval, before_io=guard
                 )
-                recorder = self.runtime.sessions.sessions[device].direct_recording
+                recorder = session.direct_recording
                 ctx["direct_recording"] = recorder
                 ctx["folder"] = str(recorder.folder)
             while not future.done():
@@ -439,6 +555,8 @@ class MetricTasks:
             check_cancel(ctx["cancel"])
             if stamps is not None and self.store.stamp(record) != stamps[index]:
                 raise DeviceError("排队期间原始记录变化，未开始计算", "source_changed")
+            if not allow_partial and record.device.summary.get("stop_code") == "acquisition_stopped":
+                raise DeviceError("采集提前停止，未开始处理", "incomplete_recording")
             infos.append(self.inspect(task["client_id"], task["grant_id"], record, ctx["cancel"]))
         if len(records) > 1 and any(info["frames"] != 1 for info in infos):
             raise DeviceError("多条输入记录必须各含一帧", "recording_unavailable")

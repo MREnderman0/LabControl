@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import threading
 import time
 from urllib.error import HTTPError, URLError
@@ -299,12 +298,19 @@ class SoftwareUpdates(QObject):
             updates.verify_file(self.package, self.release)
             env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
             env.pop("LABCONTROL_RELAUNCH_CONFIG", None)
-            if "--config" in sys.argv:
+            runtime = getattr(getattr(self, "host", None), "runtime", None)
+            config = getattr(runtime, "startup_config_path", None)
+            if not hasattr(runtime, "startup_config_path"):
+                # Embedded launches may bypass the GUI startup context.
+                import argparse
                 from pathlib import Path
 
-                env["LABCONTROL_RELAUNCH_CONFIG"] = str(
-                    Path(sys.argv[sys.argv.index("--config") + 1]).resolve()
-                )
+                parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+                parser.add_argument("--config", type=Path)
+                candidate = parser.parse_known_args()[0].config
+                config = candidate.resolve() if candidate else None
+            if config is not None:
+                env["LABCONTROL_RELAUNCH_CONFIG"] = str(config)
             subprocess.Popen(
                 [str(self.package), "/S", "/RELAUNCH", f"/WAITPID={os.getpid()}"],
                 cwd=self.package.parent,

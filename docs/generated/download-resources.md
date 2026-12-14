@@ -32,7 +32,7 @@ NI 9230 (BNC) IEPE acceleration acquisition on USB CompactDAQ
 
 VISA communication and R&S LAN discovery
 
-公共组件（默认勾选）。
+公共组件（按实际接口推荐，可手动调整）。
 
 1. [官方国内站 — RS_VISA_Setup_Win_7_2_6.exe](https://cdn.rohde-schwarz.com.cn/pws/dl_downloads/dl_application/application_notes/1dc02___rs_v/RS_VISA_Setup_Win_7_2_6.exe)
 
@@ -96,7 +96,7 @@ KDC101 native USB DC servo control; reuse installed Kinesis 1.14.59.26708; no dr
 
 FTDI USB 虚拟串口（含 GPD-4303S）。当前固定材料是已验证 Windows DriverStore 中的 x64 驱动导出，不是厂家原始 ZIP；仅供现有维护缓存和内网复用，官方下载归档仍待补。接入后须核对真实芯片及 VID/PID。
 
-公共组件（默认勾选）。
+公共组件（按实际接口推荐，可手动调整）。
 
 按官方说明在设备管理器选择与转换器硬件 ID 匹配的已签名 INF，再点击重新检查。
 
@@ -114,7 +114,7 @@ FTDI USB 虚拟串口（含 GPD-4303S）。当前固定材料是已验证 Window
 
 Keithley 2231A-001 的 Tek 官方支持页指向 Prolific PL2303。安装器 4.10.0.0 在 Windows 11 注册 PL2303G 5.2.12.0 和 HXD/EA/RA/SA 3.9.7.0；旧 HXA/XA、非原厂芯片及实际适配器兼容性仍须核对。
 
-公共组件（默认勾选）。
+公共组件（按实际接口推荐，可手动调整）。
 
 1. [官方直连 — PL23XX-M_LogoDriver_Setup_41000_20260716.zip](https://www.prolific.com.tw/wp-content/uploads/2026/10/PL23XX-M_LogoDriver_Setup_41000_20260716.zip)
 
@@ -222,7 +222,7 @@ Official Python wrapper and examples for KK Library
 
 Dedicated lab Ethernet DHCP service; other services disabled
 
-公共组件（默认勾选）。
+公共组件（按实际接口推荐，可手动调整）。
 
 1. [官方直连 — Tftpd64_Service_Installer_v4.74.exe](https://github.com/PJO2/tftpd64/releases/download/v4.74/Tftpd64_Service_Installer_v4.74.exe)
 
@@ -238,7 +238,7 @@ Dedicated lab Ethernet DHCP service; other services disabled
 
 Native Qt/SDK runtime dependencies
 
-公共组件（默认勾选）。
+公共组件（按实际接口推荐，可手动调整）。
 
 1. [官方直连 — vc_redist.x64.exe](https://aka.ms/vc14/vc_redist.x64.exe)
 
@@ -254,7 +254,7 @@ Native Qt/SDK runtime dependencies
 
 CH340/CH341 USB 转串口预安装；使用官方国内站 4.0 包中的 Windows 10/11 INF，驱动版本 4.0.2026.02。不能覆盖 CH343/CH9102 等其他芯片系列。
 
-公共组件（默认勾选）。
+公共组件（按实际接口推荐，可手动调整）。
 
 按 WCH 说明使用已解压的匹配驱动，完成后点击重新检查。
 
@@ -272,7 +272,7 @@ CH340/CH341 USB 转串口预安装；使用官方国内站 4.0 包中的 Windows
 
 CP210x USB 转串口预安装。采用微软官方更新目录分发的 11.5.0.417 包，含 CP210x/CP2105/CP2108 默认 VID/PID；与厂商网站 11.6.0 ZIP 区分，后者当前直连返回 403。CAB 仅准备材料，须由维护人员验证解包后的 WHQL 目录并预装 INF；接入验收另行进行。
 
-公共组件（默认勾选）。
+公共组件（按实际接口推荐，可手动调整）。
 
 按 Silicon Labs 说明解包，选择与转换器匹配的签名驱动后重新检查。
 
@@ -290,7 +290,7 @@ CP210x USB 转串口预安装。采用微软官方更新目录分发的 11.5.0.4
 
 NI GPIB 控制器备选驱动。2026 Q4 官方清单支持 Windows 11；不要登记为普通 Windows 10 的默认依赖。已在一台 Windows 11 安装，重启后运行及具体适配器支持仍待验证。
 
-公共组件（默认勾选）。
+公共组件（按实际接口推荐，可手动调整）。
 
 核对控制器和 Windows 支持版本，装载 ISO 后按 NI 向导安装，再点击重新检查。
 
@@ -310,7 +310,7 @@ NI GPIB 控制器备选驱动。2026 Q4 官方清单支持 Windows 11；不要�
 
 Keysight USB/GPIB 控制器备选套件（2026 Update 1）。官方页面已核对版本及 SHA256，但当前下载入口未取得安装包，未安装；须验证与已有 R&S VISA 的共存，不能替换现有 VISA 或启用未要求的远程服务。
 
-公共组件（默认勾选）。
+公共组件（按实际接口推荐，可手动调整）。
 
 按 Keysight 官方向导选择当前控制器并检查与已有 VISA 的共存，完成后重新检查。
 

@@ -26,11 +26,12 @@ from lab_control.storage.layout import atomic_json
 from lab_control.storage.paths import filename_part
 from lab_control.storage.processing_paths import filesystem_path, public_path, readonly_uri
 from lab_control.storage.recording_catalog import PROCESSING_FOLDER, linked, read_json
+from lab_control.storage.recording_source import SourceInspection, source_warning
 from lab_control.storage.recording_source import iter_source_frames as iter_source_frames
 from lab_control.storage.recording_source import source_paths as source_paths
-from lab_control.storage.recording_source import source_warning
 
 PROCESSING_VERSION = 3
+SOURCE_VALIDATION = 2
 
 
 class ProcessingCancelled(Exception):
@@ -110,10 +111,30 @@ def _json(value: Any) -> str:
     return json.dumps(jsonable(value), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def reusable_result(folder: Path, metadata: dict[str, Any]) -> bool:
+def _output_digests(folder: Path, cancel: threading.Event | None = None) -> dict[str, Any]:
+    """Hash the entire published sample database and CSV products before reuse."""
+    result = {}
+    for path in (folder / "data.sqlite3", folder / "帧索引.csv", *folder.glob("数据_*.csv")):
+        if linked(path):
+            raise ValueError("处理结果不能是链接")
+        digest = hashlib.sha256()
+        length = 0
+        with path.open("rb") as stream:
+            while block := stream.read(1024 * 1024):
+                if cancel:
+                    check_cancel(cancel)
+                digest.update(block)
+                length += len(block)
+        result[path.name] = {"bytes": length, "sha256": digest.hexdigest()}
+    return result
+
+
+def reusable_result(folder: Path, metadata: dict[str, Any], cancel: threading.Event | None = None) -> bool:
     """A damaged cache or missing CSV is rebuilt, even with unchanged source data."""
     folder = filesystem_path(folder)
     try:
+        if metadata.get("outputs") != _output_digests(folder, cancel):
+            return False
         with closing(sqlite3.connect(readonly_uri(folder / "data.sqlite3"), uri=True)) as db:
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 return False
@@ -356,10 +377,11 @@ def process_device(
         saved = read_json(previous / "result.json", {})
         if (
             saved.get("version") == PROCESSING_VERSION
-            and saved.get("source_validation") == 1
-            and saved.get("warning") == source_warning(device)
+            and saved.get("source_validation") == SOURCE_VALIDATION
+            and isinstance(saved.get("capture_integrity"), dict)
+            and saved.get("warning") == source_warning(device, evidence=saved.get("capture_integrity", {}))
             and saved.get("inputs") == source
-            and reusable_result(previous, saved)
+            and reusable_result(previous, saved, cancel)
         ):
             if finalize is not None:
                 finalize(previous)
@@ -382,8 +404,10 @@ def process_device(
             cancel,
             volatile_configuration_fields=profile.volatile_configuration_fields,
         )
+        inspection = SourceInspection(device)
         for frame in iter_source_frames(device):
             writer.append(frame)
+            inspection.frame(frame)
             if writer.frames % 64 == 0:
                 progress(writer.frames, int(device.summary.get("committed", 0)))
         writer.close()
@@ -396,6 +420,8 @@ def process_device(
         check_cancel(cancel)
         if fingerprints(device, cancel) != source:
             raise ValueError("处理期间原始数据变化，未发布结果")
+        evidence = inspection.snapshot()
+        warning = source_warning(device, evidence=evidence)
         metadata = {
             "version": PROCESSING_VERSION,
             "state": "complete",
@@ -406,8 +432,14 @@ def process_device(
             "recording": device.metadata,
             "power_units": profile.power_units,
             **stats,
-            "source_validation": 1,
-            "warning": source_warning(device),
+            "source_validation": SOURCE_VALIDATION,
+            "warning": warning,
+            "complete": not warning,
+            "capture_integrity": {
+                **evidence,
+                "stop_code": device.summary.get("stop_code", ""),
+                "stop_reason": device.summary.get("stop_reason", ""),
+            },
         }
         from lab_control.storage.temperature_statistics import temperature_statistics
 
@@ -416,6 +448,7 @@ def process_device(
             metadata["temperature_statistics"] = temperature_statistics(db)
         finally:
             db.close()
+        metadata["outputs"] = _output_digests(staging, cancel)
         atomic_json(staging / "result.json", metadata)
         if finalize is not None:
             finalize(staging)

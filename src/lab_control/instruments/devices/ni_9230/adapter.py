@@ -61,16 +61,20 @@ def capability_schema(config):
 
 class Discovery:
     name = "ni_daqmx"
+    isolated_enumeration_adapter = ID
 
     def enumerate(self):
-        from lab_control.discovery.service import DiscoveryCandidate
-
         try:
-            modules = Driver().modules()
+            return self.enumerate_for_recovery()
         except DeviceError as exc:
             if exc.code == "driver_missing":
                 return ()
             raise
+
+    def enumerate_for_recovery(self):
+        from lab_control.discovery.service import DiscoveryCandidate
+
+        modules = Driver().modules()
         return tuple(
             DiscoveryCandidate(
                 ConnectionConfig("NIDAQMX::" + serial, ID, "nidaqmx", timeout=60, expected_serial=serial),

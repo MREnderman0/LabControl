@@ -497,7 +497,7 @@ def verify(
 
         app.sessions.factory = factory
         key = app.add(config)
-        identity = app.connect(key, configure_acquisition=False).result(90)
+        identity = app.connect(key, configure_acquisition=False, allow_auto_record=False).result(90)
         report.update(identity=jsonable(identity), inventory_id=key)
         report["environment"]["visa_library"] = str(app.visa.manager.visalib)
         report["stages"].update(identity="passed", connection="passed")
@@ -641,7 +641,9 @@ def verify(
                 wire = adapter.transport
                 if wire.faulted or app.sessions.sessions[key].state == "degraded":
                     app.sessions.disconnect(key)
-                    recovered = app.connect(key, configure_acquisition=False).result(90)
+                    recovered = app.connect(key, configure_acquisition=False, allow_auto_record=False).result(
+                        90
+                    )
                     if jsonable(recovered) != report["identity"]:
                         raise DeviceError("Recovery identity mismatch", "identity_conflict")
                     adapter = app.sessions.sessions[key].adapter
@@ -695,7 +697,9 @@ def verify(
                 report["reconnections"] = []
                 for _ in range(3):
                     app.sessions.disconnect(key)
-                    reconnected = app.connect(key, configure_acquisition=False).result(90)
+                    reconnected = app.connect(
+                        key, configure_acquisition=False, allow_auto_record=False
+                    ).result(90)
                     adapter = app.sessions.sessions[key].adapter
                     actual = run(lambda: snapshot(adapter))
                     delta = differences(actual, original)

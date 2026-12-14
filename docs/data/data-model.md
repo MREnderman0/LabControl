@@ -53,7 +53,7 @@ storage/paths.py 的不可变 `SaveContext` 固定根目录、带时区开始时
 
 `Repository.export()`、`create_recording()` 和 `Recording` 可选接收 `context`；未传入时仍支持原调用方式并生成新目录。仓储接口省略 `mode` 时使用上下文的标签，没有上下文则默认 `general`；显式标签与上下文不一致仍拒绝。界面保存当前帧、兼容的新读帧导出、连续记录及 CLI 在接受操作时建立上下文，再排队读取/写盘。修改根目录、跨午夜和后台 CSV 转换都不会改变已固定路径；单帧内容保留原帧时间及配置来源。
 
-连续记录开始时立即独占创建目录、中文记录说明及 `_raw/recording.json`。清单版本 1 保存 `kind`、`mode`、`scope`、`run_id`、可选 `batch_id`、`device_id`、`adapter_id`、原始 `identity`、`started_local` 与 `started_utc`；新增 `layout_version=2` 表示分析文件在顶层、原始文件在 `_raw`。不改变 SQLite 格式版本。缺少布局版本的历史目录按版本 1 读取；保存上下文可显式使用旧布局。准备失败明确报错并撤销记录状态及参数锁，不切换备用位置。无有效帧即停止仍保留说明、清单和零帧摘要，不产生曲线 CSV 或分段文件。
+连续记录开始时立即独占创建目录、中文记录说明及 `_raw/recording.json`。清单版本 1 保存 `kind`、`mode`、`scope`、`run_id`、可选 `batch_id`、`device_id`、`adapter_id`、原始 `identity`、`started_local` 与 `started_utc`。`layout_version=2` 表示分析文件在顶层、原始文件在 `_raw`。目录布局和 SQLite 格式各自独立编号。缺少布局版本的历史目录按版本 1 读取，保存上下文可显式使用旧布局。准备失败明确报错并撤销记录状态及参数锁，不切换备用位置。无有效帧即停止仍保留说明、清单和零帧摘要，不产生曲线 CSV 或分段文件。
 
 自定义目录只影响采集数据。真实与 Mock 的偏好分别保存在各自库存中；Mock 默认使用 simulation/data，自定义一级目录下则额外使用 simulation 子目录，设置页展示实际生效路径。不迁移库存、槽位、日志、配置、实机档案或历史采集文件。
 
@@ -68,6 +68,8 @@ storage/paths.py 的不可变 `SaveContext` 固定根目录、带时区开始时
 单帧新增 summary.json 标记准备、二进制完成、CSV 完成或失败；连续记录继续使用原分段 SQLite 和配置去重。两者都保留自动 CSV；JSON 不再重复展开单帧大数组。未完成记录不能进入指标计算。完整 CSV 是面向人工分析的派生产物，指标计算直接读原始数据，不为了几个数值再生成全量 CSV、SQLite 缓存或 PNG。
 
 直接连续采集以 `acquisition-events.jsonl` 的 `acquisition_started` / `acquisition_finished` 记录开始与收尾；结束项保存 complete、requested_count、requested_stop、error 和 cleanup_errors。缺少结束证据表示未收尾，计数不足、失败、有限任务提前停止和通信缺口均不能当作完整输入。
+
+单帧的 `summary.json` 使用 `archive_sha256` 保存 `samples.npz` 的 SHA-256。连续记录摘要与直接采集结束事件分别列出已采集帧数 `acquired`、计划保存帧数 `planned_saves`、已接收帧数 `received`、已提交帧数 `committed` 和显式保存间隔 `record_interval`。定帧目标按成功采集帧数核对，另行核对按计划保存的各项计数。
 
 计算后的少量命名指标存入采集目录的 `指标结果/<结果ID>.json`，原始记录不可因算法重算改变。每个结果包含输入指纹、算法版本、有效参数、单位及质量等复算/追溯信息；重复请求可直接读取，显式重新计算保留已有结果。该目录随整次采集移动，不能作为可随意删除的绘图缓存。协议与索引说明见[远程指标处理规范](../architecture/remote-metrics.md)。
 
@@ -150,7 +152,9 @@ NPZ 使用 NumPy 数据数组，不保存 pickle 对象。CSV 使用 UTF-8 BOM �
 
 同批多台设备共用根目录的 `batch.json`。其中的 `version`、`batch_id` 和 `members` 将各设备目录名关联到各自的 `run_id`。并行准备目录时串行更新清单，使用临时文件原子替换。扫描旧目录时无需写入清单。
 
-新版连续记录的 `_raw` 包含 segment-00001.sqlite3 等分段文件、转换检查点和状态，以及停止时的 summary.json。SQLite user_version=1：configs 保存配置和原始设置时间，按 SHA256 内容版本去重；frames 保存递增序号、配置版本引用、时间、身份、质量验证级别和性能；samples 保存各通道元数据、dtype、shape 及 values/axis BLOB，保留复数、字节序和精度，不使用 pickle。一个帧的所有通道和配置引用在同一事务提交，转换进程只读取已提交帧。
+新版连续记录的 `_raw` 包含 segment-00001.sqlite3 等分段文件、转换检查点和状态，以及停止时的 summary.json。SQLite 的 configs 保存配置和原始设置时间，按 SHA-256 内容版本去重。frames 保存递增序号、配置版本引用、时间、身份、质量验证级别和性能。samples 保存各通道元数据、dtype、shape 及 values/axis BLOB，保留复数、字节序和精度，不使用 pickle。
+
+新分段的 `user_version=2`。frames.sha256 校验帧号、配置引用与帧文档。samples.sha256 校验所属帧的摘要、测量项序号、描述、数值和横轴。所有通道、配置引用和校验值在同一事务中提交。转换进程只读取已提交帧。版本 1 仍可读取，处理和补导时会提示缺少写入时校验值。这些校验用于发现内容变动，不能证明文件来源真实。
 
 旧布局连续 CSV 含 sequence、config_id 列，仍以 UTF-8 和原检查点恢复；旧单帧 CSV 使用 BOM。可离线执行 `python -m lab_control.storage.recording --csv <记录目录>` 恢复转换，按布局版本选择分析或旧详细 CSV，不连接仪器。read_frames 继续接受分段文件路径；历史 JSON/CSV/NPZ 文件不迁移、不改写。
 
@@ -158,7 +162,11 @@ NPZ 使用 NumPy 数据数组，不保存 pickle 对象。CSV 使用 UTF-8 BOM �
 
 ### 面向 Excel／Origin 的分析 CSV
 
-`recording_status` 表示采集记录的整体状态，运行中可为 `recording`、`draining`、`converting`，结束时可为 `complete`、`partial` 或 `failed`。单独的 `analysis_state` 只反映 CSV 进度。缓冲区满而暂停时，已提交帧即便全部导出仍保留暂停原因和部分完成状态。重建 CSV 可以解除旧的转换错误，不能消除原始采集中断。
+`recording_status` 表示文件保存和收尾状态，运行中可为 `recording`、`draining`、`converting`，结束时可为 `complete`、`empty`、`partial` 或 `failed`。单独的 `analysis_state` 只反映 CSV 进度。设备原因导致记录暂停时，`stop_code` 和 `stop_reason` 保留原因，有已提交帧时标为部分完成，否则标为失败。正常停止但没有有效帧时标为 `empty`。缓冲区满而暂停时，已提交帧即便全部导出仍保留暂停原因和部分完成状态。重建 CSV 可以解除旧的转换错误，不能消除原始采集中断。
+
+判断连续采集完整性还需读取 `complete`。即使所有已提交帧都完成转换，存在通信缺口、设备报告缺口、过载缺值或请求变更舍弃帧时，该值仍为假。`gap_count` 和 `last_gap` 记录通信缺口次数与最近一次起止证据，事件与恢复帧按同一个缺口标识去重。`overload_counts` 按通道统计过载次数，`discarded_frames` 记录因请求变更舍弃的在途帧数，`last_valid_at` 为最近提交帧的时间。历史记录缺少摘要时，处理和另存导出保留无法核实总数的提示。独立导出在新目录的 `_raw/source-integrity.json` 中保存核对结果。
+
+每个原始分段建表完成后才发布，读取时按原始配置文本校验 SHA256。实时转换检查点的 `last_segment` 标记最后提交的分段，下一轮从该段继续读取。旧检查点缺少该字段时从首段校对，最终收尾核对分段编号、提交帧数、转换序号和 CSV 文件长度。
 
 转换监督线程每 10 秒尝试读取一次磁盘剩余空间。低于 1 GiB 或按已接纳帧的平均字节速率估计不足 10 分钟时，界面提示检查空间。估算未计入 CSV、数据库开销、其他进程和速率变化，不作为停止采集的依据。转换子进程连续 300 秒没有更新检查点时结束该子进程，保留原始记录和故障原因。确认空间充足后可从检查点恢复，或另选新目录重新导出。
 
@@ -187,7 +195,7 @@ NPZ 使用 NumPy 数据数组，不保存 pickle 对象。CSV 使用 UTF-8 BOM �
 
 五类设备的历史工作台在整次采集下创建 `.processing-cache/<槽位或型号>_<记录标识摘要>/result-<代际>`，单设备和批量均按设备分开存储。内部缓存目录在 Windows 下设为隐藏，`current.json` 原子指向最新完整代际；临时 `.processing-*` 不进入历史列表。可见的 `数据处理/<槽位或型号>_<记录标识摘要>` 只展示 PNG 及必要的通道、帧序列子目录。原始录制与原来的独立 `export_analysis` 保持兼容。
 
-`result.json` 包含 `version/state/created_at/software_version`、完整记录元数据、帧数/数值数、实际 `scalar/frames` 形态、原记录警告，以及输入文件的相对路径、大小、mtime_ns、SHA256。`source` 相对于该设备结果容器（`current.json` 所在目录），输入清单相对于原始设备记录目录。文件夹整体移动不会使来源引用失效。已收尾的 WAL 计入指纹，在临时副本中合并读取；原文件和旁路文件不修改。
+`result.json` 包含 `version/state/created_at/software_version`、完整记录元数据、帧数/数值数、实际 `scalar/frames` 形态，以及输入文件的相对路径、大小、mtime_ns、SHA256。`state` 表示处理状态，`complete`、`warning` 和 `capture_integrity` 单独说明采集完整性。`outputs` 保存结果数据库、数据 CSV 和帧索引的字节数与 SHA256，复用前逐项核对。`source` 相对于该设备结果容器（`current.json` 所在目录），输入清单相对于原始设备记录目录。文件夹整体移动不会使来源引用失效。已收尾的 WAL 计入指纹，在临时副本中合并读取，原文件和旁路文件不修改。
 
 `result.json` 的处理版本为 3，SQLite 的 `user_version` 仍为 1。`data.sqlite3` 的 `configs/frames/samples` 保存配置、设置时间、完整帧文档及原 dtype/shape/BLOB 数组；`timeline(seq,stamp,elapsed)` 提供随机帧定位和时间；`series` 保存通道/物理量/单位组合；`scalar` 保存按配置分段的显示索引。分段时排除型号 `ProcessingProfile.volatile_configuration_fields` 声明的逐帧信息，K+K 声明 `device_ms/report_log`；完整配置仍原样保存，真实设置、会话版本与采集缺口仍分段。原精度以 `samples` 为准，显示索引采用 SQLite REAL。不同单位不会强行合并，通道缺失及配置变化保留曲线断点。相对秒数优先来自原始 monotonic 记录，缺失时由带时区的原始时间差生成，不推断仪器同步。旧 v1/v2 结果仍可读，重新处理会升级缓存；读取旧温度结果时只计算统计，不修改原温度值。
 

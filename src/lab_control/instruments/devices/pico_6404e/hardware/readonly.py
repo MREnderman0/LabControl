@@ -132,9 +132,9 @@ def run(serial: str) -> tuple[Path, bool]:
 
             app.sessions.factory = factory
             for stage in ("connection", "reconnection"):
-                identity = app.connect(device_id, configure_acquisition=False, admission=admit).result(
-                    timeout=90
-                )
+                identity = app.connect(
+                    device_id, configure_acquisition=False, allow_auto_record=False, admission=admit
+                ).result(timeout=90)
                 report["identity"] = jsonable(identity)
                 stages[stage] = stages["identity"] = "passed"
                 stage = "disconnect"

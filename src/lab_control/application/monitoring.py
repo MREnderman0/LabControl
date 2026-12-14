@@ -33,9 +33,11 @@ from lab_control.domain.instruments import (
     MeasurementBatch,
     ValidationError,
 )
+from lab_control.domain.recording import capture_warning, recording_problem
 from lab_control.domain.workspace import GENERAL, WORKSPACE_MODES
+from lab_control.storage.audit import PipelineStatistics
 from lab_control.storage.paths import BatchSaveContext, SaveContext
-from lab_control.storage.recording import Recording
+from lab_control.storage.recording import Recording, check_frame_capacity
 from lab_control.storage.repository import Repository
 
 
@@ -65,6 +67,7 @@ class MonitoringService:
     def __init__(self, sessions: SessionManager, repository: Repository) -> None:
         self.sessions, self.repository = sessions, repository
         self.audit = sessions.audit
+        self.statistics = PipelineStatistics(self.audit)
         self.lock = threading.RLock()
         self.tasks: dict[str, MonitorTask] = {}
         self.stop_revisions: dict[str, int] = {}
@@ -147,7 +150,7 @@ class MonitoringService:
         requests: tuple[AcquisitionRequest, ...],
         *,
         interval: float = 0.5,
-        record_interval: float | None = 0.05,
+        record_interval: float | None = None,
         mode: str = GENERAL,
         once: bool = False,
         cadence: str | None = None,
@@ -192,9 +195,11 @@ class MonitoringService:
                     task.csv_interval,
                     task.recording,
                 )
-                task.requests = merged if was_watch_owned else merge_requests((*task.requests, *merged))
+                updated = merged if was_watch_owned else merge_requests((*task.requests, *merged))
+                if updated != task.requests:
+                    task.requests = updated
+                    task.request_revision += 1
                 task.watch_owned = False
-                task.request_revision += 1
                 task.interval = interval
                 task.record_interval = record_interval
                 task.cadence = cadence or "interval"
@@ -395,6 +400,11 @@ class MonitoringService:
                     or (session.stream_future and not session.stream_future.done())
                     or device_id in self.capture_saves
                     or (task and task.watch_owned and task.error and task.watch_session == session.session_id)
+                    or (
+                        task
+                        and task.stop_code == "acquisition_setup_blocked"
+                        and task.stopped_session_id == session.session_id
+                    )
                 ):
                     return
                 self.start(device_id, requests, interval=interval, cadence=cadence, record_interval=None)
@@ -418,6 +428,9 @@ class MonitoringService:
             task = self.tasks.get(device_id)
             if not task or not task.running:
                 raise DeviceError("Monitoring must be running before refreshing requests", "task_busy")
+            if task.requests == merged:
+                task.watch_owned = watch_owned
+                return
             previous_channels = {
                 ch
                 for request in task.requests
@@ -466,6 +479,9 @@ class MonitoringService:
         # clicks reuse its Future. The executor limits concurrent filesystem I/O.
         if task.recorder and not task.recorder.binary_done:
             raise DeviceError("Wait for the previous recording to drain", "task_busy")
+        for request in task.requests:
+            if task.record_kinds is None or request.kind in task.record_kinds:
+                check_frame_capacity(request)
         next_mode = mode or task.mode
         if next_mode not in WORKSPACE_MODES:
             raise ValidationError("Invalid recording mode")
@@ -517,6 +533,7 @@ class MonitoringService:
                     task.mode = next_mode
                     task.acquisition_context_id = uuid4().hex
                     task.recorder = recorder
+                    recorder.record_interval = task.record_interval
                     task.recorder_kinds = set(task.record_kinds or ())
                     self._track_recording(device_id, recorder)
                     task.recording_notice = ""
@@ -524,6 +541,8 @@ class MonitoringService:
                     task.last_record_at = task.next_record_at = 0
                     task.recording_started_at = time.monotonic()
                     task.recording = True
+                    if task.recording_started is not None:
+                        task.recording_started(recorder)
             except Exception as exc:
                 error = exc
                 if recorder is not None:
@@ -571,13 +590,7 @@ class MonitoringService:
 
     def _recording_completed(self, device_id: str, recorder: Recording) -> None:
         state = recorder.snapshot()
-        error = (
-            state.get("error")
-            or state.get("csv_error")
-            or state.get("pause_reason")
-            or state.get("paused")
-            or ""
-        )
+        error = recording_problem(state)
         with self.lock:
             self._recording_result_id += 1
             result = {
@@ -585,6 +598,10 @@ class MonitoringService:
                 "device_id": device_id,
                 "folder": str(recorder.folder),
                 "error": error,
+                "warning": capture_warning(state),
+                "complete": state.get("complete", False),
+                "stop_code": state.get("stop_code", ""),
+                "stop_reason": state.get("stop_reason", ""),
                 "committed": state.get("committed", 0),
             }
             self.recording_results.append(result)
@@ -625,6 +642,8 @@ class MonitoringService:
             )
             if task:
                 task.interval, task.record_interval = interval, record_interval
+                if task.recorder and task.recording:
+                    task.recorder.record_interval = record_interval
                 if cadence is not None:
                     task.cadence = cadence
                 if csv_interval is not None:
@@ -817,7 +836,7 @@ class MonitoringService:
                 )
             )
 
-    def snapshots(self) -> dict[str, dict[str, Any]]:
+    def snapshots(self, *, only_device: str | None = None) -> dict[str, dict[str, Any]]:
         with self.lock:
             return {
                 device_id: {
@@ -834,6 +853,8 @@ class MonitoringService:
                     "recovering": task.recovery is not None,
                     "recovery": task.recovery.snapshot() if task.recovery else {},
                     "error": task.error,
+                    "stop_code": task.stop_code,
+                    "stop_reason": task.stop_reason,
                     "sequence": task.sequence,
                     "monitoring_context_id": task.monitoring_context_id,
                     "kinds": tuple(r.kind for r in task.requests),
@@ -865,13 +886,14 @@ class MonitoringService:
                     "scheduler_seconds": task.scheduler_seconds,
                 }
                 for device_id, task in self.tasks.items()
+                if only_device is None or only_device == device_id
             } | {
                 device_id: {
                     "capture_saving": device_id in self.capture_saves,
                     "display_saving": device_id in self.display_exports,
                 }
                 for device_id in self.capture_saves.keys() | self.display_exports.keys()
-                if device_id not in self.tasks
+                if device_id not in self.tasks and (only_device is None or only_device == device_id)
             }
 
     def _event(self, event: dict[str, Any]) -> None:
@@ -885,14 +907,20 @@ class MonitoringService:
                 # The completed read owns classification, buffer release and recovery.
                 # An unrelated settings error must still pause the target task.
                 return
-            self._pause(event["device_id"], event.get("error", "Device operation failed"))
+            self._pause(
+                event["device_id"],
+                event.get("error", "Device operation failed"),
+                event.get("code", "monitor_failed"),
+            )
 
-    def _pause(self, device_id: str, error: str) -> None:
+    def _pause(self, device_id: str, error: str, code: str = "monitor_failed") -> None:
         with self.lock:
             task = self.tasks.get(device_id)
             if task:
                 self.recovery.cancel(task)
-                task.running, task.error = False, error
+                session = self.sessions.sessions.get(device_id)
+                task.interrupt(code, error, session.session_id if session else "")
+                task.error = error
                 task.clear_recording_intent()
                 self.audit.try_record("monitor_paused", device_id=device_id, error=error)
         self.wake.set()
@@ -928,6 +956,7 @@ class MonitoringService:
         for cleanup in (
             lambda: self.preparer.shutdown(wait=True),
             self.thread.join,
+            self.statistics.close,
             self.unsubscribe,
             lambda: self.writer.shutdown(wait=True),
         ):

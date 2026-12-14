@@ -193,20 +193,27 @@ class Jw8105Adapter(ScpiAdapter):
         if not capability.writable:
             raise Unsupported(f"{command.operation} is read-only")
         parameters = capability.validate(command.parameters)
+        key = f"{command.channel}.{command.operation}"
+        attempted = False
         try:
             self._confirmed(command)
             channel = self._channel(command.channel)
             module_id, local_channel = self._module_channel(channel)
             value = parameters.get("value")
+            expected: float | tuple[float, ...]
             if command.operation == "wavelength":
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
                     raise ValidationError("JW8105 wavelength value must be numeric")
                 payload = build_wavelength(float(value))
+                expected = int.from_bytes(payload, "little") / 100
+                attempted = True
                 self._query(WAVELENGTH_SET_COMMAND, payload, WAVELENGTH_SET_COMMAND + 1)
                 readback = self.read("wavelength")
             elif command.operation == "sampling_rate":
                 if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 8:
                     raise ValidationError("JW8105 sampling_rate value must be an integer code in [0, 8]")
+                expected = value
+                attempted = True
                 self._query(
                     SAMPLING_SET_COMMAND,
                     bytes((local_channel, value)),
@@ -229,13 +236,27 @@ class Jw8105Adapter(ScpiAdapter):
                         )
                     encoded.append(int(numeric).to_bytes(2, "little"))
                 payload = bytes((len(value),)) + b"".join(encoded)
+                expected = wavelengths(payload)
+                attempted = True
                 self._query(DISPLAY_WAVELENGTHS_SET_COMMAND, payload, DISPLAY_WAVELENGTHS_SET_COMMAND + 1)
                 readback = self.read("display_wavelengths")
             else:
                 raise Unsupported(f"JW8105 operation is not writable: {command.operation}")
-            self.configuration[f"{command.channel}.{command.operation}"] = {"value": value}
+            self.configuration[key] = {"value": readback}
+            if readback != expected:
+                return ApplyResult(
+                    "partial",
+                    command.operation,
+                    parameters,
+                    readback,
+                    completed_steps=1,
+                    error=f"JW8105 readback_mismatch: requested {expected}, returned {readback}",
+                    acknowledged=False,
+                )
             return ApplyResult("success", command.operation, {"value": value}, readback, 1)
         except DeviceError as exc:
+            if attempted:
+                self.configuration.pop(key, None)
             return ApplyResult("uncertain", command.operation, parameters, completed_steps=0, error=str(exc))
 
     def acquire(self, request: AcquisitionRequest) -> MeasurementBatch:

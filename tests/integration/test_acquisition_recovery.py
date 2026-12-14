@@ -81,6 +81,8 @@ def test_monitoring_reconnects_same_asset_and_continues_same_recording(tmp_path,
             .splitlines()
         ]
         assert [e["event"] for e in events] == ["acquisition_interrupted", "acquisition_resumed"]
+        assert events[-1]["resumed_at"] == recorder.snapshot()["last_gap"]["resumed_at"]
+        assert recorder.snapshot()["gap_count"] == 1 and not recorder.snapshot()["complete"]
         assert not runtime.sessions.sessions[device].controls_locked
 
 
@@ -98,6 +100,151 @@ def hold_second_read(adapter, error):
 
     adapter.acquire = read
     return entered, release
+
+
+@pytest.mark.parametrize("rename", [False, True])
+def test_recovery_after_recording_stops_never_writes_finished_folder(tmp_path, rename):
+    with ApplicationRuntime(root=tmp_path, hardware=False) as runtime:
+        monitor = runtime.monitoring
+        device = runtime.add(ConnectionConfig("mock://closed", "rigol.dg5504pro", "mock"))
+        runtime.connect(device).result(4)
+        monitor.start(device, (AcquisitionRequest("waveform", points=32),), interval=0.05, recording=True)
+        task = monitor.tasks[device]
+        recorder = task.recorder
+        wait_for(lambda: recorder.committed >= 2)
+        monitor.set_recording(device, False)
+        recorder.finished.result(12)
+        assert task.running and not task.recording
+        destination = recorder.folder
+        if rename:
+            destination = recorder.folder.rename(recorder.folder.with_name("closed"))
+        previous = {p.name: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
+        original = runtime.sessions.sessions[device].adapter
+        sequence = task.sequence
+
+        def timeout(request):
+            raise DeviceError("timeout after recording", "timeout")
+
+        original.acquire = timeout
+        wait_for(lambda: original.closed and task.recovery is None and task.sequence > sequence)
+        assert task.running and not task.error
+        assert previous == {p.name: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("before_stop", [0, 1])
+def test_setup_pause_ends_recording_and_watch_requires_explicit_restart(tmp_path, before_stop):
+    with ApplicationRuntime(root=tmp_path, hardware=False) as runtime:
+        monitor = runtime.monitoring
+        device = runtime.add(ConnectionConfig("mock://occupied", "joinwit.jw8105", "mock"))
+        runtime.connect(device).result(4)
+        adapter = runtime.sessions.sessions[device].adapter
+        request = AcquisitionRequest("scalar", quantity="power", points=1)
+        read, calls = adapter.acquire, []
+
+        def blocked(req):
+            calls.append(req)
+            if len(calls) > before_stop:
+                raise DeviceError("input not confirmed", "acquisition_setup_blocked")
+            return read(req)
+
+        adapter.acquire = blocked
+        monitor.start(device, (request,), interval=0.05, recording=True, record_interval=None)
+        task = monitor.tasks[device]
+        wait_for(lambda: task.occupancy_released and task.recorder.finished.done(), timeout=12)
+        summary = json.loads((task.recorder.raw_folder / "summary.json").read_text(encoding="utf-8"))
+        assert summary["committed"] == before_stop and not summary["complete"]
+        assert summary["recording_status"] == ("partial" if before_stop else "failed")
+        assert summary["stop_code"] == task.stop_code == "acquisition_setup_blocked"
+        assert "input not confirmed" in summary["stop_reason"]
+        assert "input not confirmed" in monitor.recording_results_since(0)[-1]["error"]
+        assert "input not confirmed" in (task.recorder.folder / "记录说明.txt").read_text(
+            encoding="utf-8-sig"
+        )
+        revision = monitor.stop_revision(device)
+        for _ in range(10):
+            monitor.sync_watch(device, (request,), 20, "interval", revision)
+            assert monitor.tasks[device] is task and not task.running
+        assert len(calls) == before_stop + 1
+        adapter.acquire = read
+        monitor.start(device, (request,), interval=0.05)
+        wait_for(lambda: monitor.tasks[device].sequence >= 1)
+        assert not monitor.tasks[device].stop_code
+
+
+def test_identical_start_and_refresh_keep_inflight_recording_frame(tmp_path):
+    with ApplicationRuntime(root=tmp_path, hardware=False) as runtime:
+        monitor = runtime.monitoring
+        device = runtime.add(ConnectionConfig("mock://duplicate", "joinwit.jw8105", "mock"))
+        runtime.connect(device).result(4)
+        adapter = runtime.sessions.sessions[device].adapter
+        entered, release = hold_second_read(adapter, None)
+        request = AcquisitionRequest("scalar", quantity="power", points=1)
+        monitor.start(device, (request,), interval=0.05, recording=True, record_interval=None)
+        task = monitor.tasks[device]
+        try:
+            assert entered.wait(5)
+            rev = task.request_revision
+            monitor.start(device, (request,), interval=0.1, recording=True, record_interval=None)
+            monitor.replace_requests(device, (request,))
+            assert task.request_revision == rev
+        finally:
+            release.set()
+        wait_for(lambda: task.sequence >= 3)
+        monitor.stop(device).result(12)
+        assert task.recorder.committed == adapter.sample_index == task.sequence
+
+
+def test_genuine_request_change_marks_discarded_frame_in_recording(tmp_path):
+    with ApplicationRuntime(root=tmp_path, hardware=False) as runtime:
+        monitor = runtime.monitoring
+        device = runtime.add(ConnectionConfig("mock://changed", "joinwit.jw8105", "mock"))
+        runtime.connect(device).result(4)
+        adapter = runtime.sessions.sessions[device].adapter
+        entered, release = hold_second_read(adapter, None)
+        request = AcquisitionRequest("scalar", quantity="power", points=1)
+        monitor.start(device, (request,), interval=0.05, recording=True, record_interval=None)
+        task = monitor.tasks[device]
+        try:
+            assert entered.wait(5)
+            monitor.replace_requests(device, (replace(request, channels=(2,)),))
+        finally:
+            release.set()
+        wait_for(lambda: task.sequence >= 3)
+        monitor.stop(device).result(12)
+        summary = json.loads((task.recorder.raw_folder / "summary.json").read_text(encoding="utf-8"))
+        assert summary["discarded_frames"] == 1 and not summary["complete"]
+        assert summary["committed"] + 1 == adapter.sample_index
+
+
+def test_blocked_statistics_does_not_hold_monitor_lock_or_stall_peers(tmp_path, monkeypatch):
+    with ApplicationRuntime(root=tmp_path, hardware=False) as runtime:
+        monitor = runtime.monitoring
+        first, peer = (
+            runtime.add(ConnectionConfig("mock://" + name, "joinwit.jw8105", "mock"))
+            for name in ("slow", "peer")
+        )
+        for device in (first, peer):
+            runtime.connect(device).result(4)
+        request = AcquisitionRequest("scalar", quantity="power", points=1)
+        entered, release = threading.Event(), threading.Event()
+        write = runtime.repository.audit
+
+        def delayed(event, **details):
+            if event == "pipeline_statistics" and details.get("device_id") == first:
+                entered.set()
+                release.wait(8)
+            return write(event, **details)
+
+        monkeypatch.setattr(runtime.repository, "audit", delayed)
+        monitor.start(peer, (request,), interval=0.05)
+        monitor.start(first, (request,), interval=0.05)
+        try:
+            assert entered.wait(4)
+            sequence = monitor.tasks[peer].sequence
+            wait_for(lambda: monitor.tasks[peer].sequence >= sequence + 2, timeout=3)
+            assert monitor.snapshots()[peer]["running"]
+        finally:
+            release.set()
 
 
 @pytest.mark.parametrize("update", ["replace", "append", "clear_then_select"])

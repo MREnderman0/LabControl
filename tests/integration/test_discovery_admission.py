@@ -81,6 +81,9 @@ def test_registered_routes_respect_independent_sessions_and_model_policy(lab, ad
     if definition.manual_connection_only:
         assert result["reason"] == "manual_connection_required"
         assert calls == []
+    elif definition.discovery_enumeration_only:
+        assert result["reason"] == "identity_requires_explicit_connection"
+        assert calls == []
     elif transport in definition.discovery_connection_only_transports:
         assert result["reason"] == "sdk_identity_requires_explicit_connection"
         assert calls == []

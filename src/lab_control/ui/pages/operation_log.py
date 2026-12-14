@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -133,12 +134,19 @@ class LogEntry:
         text = self.event.lower()
         status = str(self.details.get("status", "")).lower()
         return (
-            "fail" in text
+            text
+            in {
+                "acquisition_interrupted",
+                "acquisition_paused",
+                "record_on_connect_failed",
+                "recording_partial",
+            }
+            or "fail" in text
             or "error" in text
             or bool(self.details.get("error"))
             or str(self.apply_result.get("outcome", "")) in APPLY_PROBLEMS
             or bool(self.apply_result.get("error"))
-            or status in {"failed", "error", "rejected"}
+            or status in {"failed", "error", "rejected", "interrupted", "partial", "paused"}
             or self.mcp_task.get("state") in {"failed", "partial", "interrupted"}
         )
 
@@ -166,6 +174,12 @@ class LogEntry:
 
     @cached_property
     def summary(self) -> str:
+        if self.event == "pipeline_statistics":
+            return f"性能统计 · {self.details.get('frame_count', len(self.details.get('frames') or ()))} 帧"
+        if self.event == "acquisition_interrupted":
+            recovery = self.details.get("recovery") or {}
+            if isinstance(recovery, dict) and recovery.get("error"):
+                return str(recovery["error"])
         if task := self.mcp_task:
             action, state = task.get("action", ""), task.get("state", "")
             fields = (
@@ -195,8 +209,47 @@ class LogEntry:
         except ValueError:
             return self.timestamp
 
+    @cached_property
+    def search_index(self):
+        return f"{self.event} {self.label} {self.device} {self.summary}".lower()
 
-def read_log(path: Path, limit: int = MAX_ENTRIES) -> list[LogEntry]:
+
+def _end_before(stream, size, cutoff):
+    """Seek to local midnight in an append-ordered UTC log without reading the whole day."""
+    lo, hi = 0, size
+    while hi - lo > 65536:
+        mid = (lo + hi) // 2
+        stream.seek(mid)
+        if mid:
+            stream.readline()
+        if stream.tell() >= hi:
+            if mid == lo:
+                break
+            hi = mid
+            continue
+        try:
+            stamp = datetime.fromisoformat(json.loads(stream.readline())["timestamp"]).timestamp()
+        except (KeyError, ValueError, TypeError, OverflowError):
+            break
+        if stamp < cutoff:
+            lo = stream.tell()
+        else:
+            hi = mid
+    stream.seek(lo)
+    while stream.tell() < size:
+        pos = stream.tell()
+        raw = stream.readline()
+        if not raw:
+            return pos
+        try:
+            if datetime.fromisoformat(json.loads(raw)["timestamp"]).timestamp() >= cutoff:
+                return pos
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+    return size
+
+
+def read_log(path: Path, limit: int = MAX_ENTRIES, *, before=None) -> list[LogEntry]:
     """Newest first; malformed lines are skipped, never fatal."""
     entries = []
     try:
@@ -204,6 +257,8 @@ def read_log(path: Path, limit: int = MAX_ENTRIES) -> list[LogEntry]:
             return []
         with path.open("rb") as stream:
             end = stream.seek(0, 2)
+            if before is not None:
+                end = _end_before(stream, end, before)
             chunks = []
             breaks = 0
             while end and breaks <= limit:
@@ -226,6 +281,50 @@ def read_log(path: Path, limit: int = MAX_ENTRIES) -> list[LogEntry]:
             event = raw.pop("event")
             entries.append(LogEntry(timestamp, event, raw))
     entries.reverse()
+    return entries
+
+
+def _local_day(path, stamp):
+    try:
+        moment = datetime.fromisoformat(stamp)
+        if moment.astimezone(UTC).date().isoformat() == path.stem:
+            return moment.astimezone().date().isoformat()
+    except (ValueError, OSError, OverflowError):
+        pass
+    return path.stem
+
+
+def _bounds(path):
+    """Only inspect the first and last log records to map UTC files to local dates."""
+    try:
+        with path.open("rb") as stream:
+            first = json.loads(stream.readline(65536)).get("timestamp", "")
+        tail = read_log(path, 4)
+        return {_local_day(path, first), _local_day(path, tail[0].timestamp if tail else "")}
+    except (OSError, TypeError, ValueError, AttributeError):
+        return {path.stem}
+
+
+def local_entries(paths, day):
+    entries: list[LogEntry] = []
+    for path in paths:
+        before = None
+        try:
+            large = path.stat().st_size > 262144
+        except OSError:
+            continue
+        if large:
+            try:
+                midnight = datetime.fromisoformat(day) + timedelta(days=1)
+                if midnight.astimezone(UTC).date().isoformat() == path.stem:
+                    before = midnight.timestamp()
+            except ValueError:
+                pass
+        for entry in read_log(path, MAX_ENTRIES - len(entries), before=before):
+            if _local_day(path, entry.timestamp) == day:
+                # Build the full text once off the GUI thread for large logs.
+                _ = entry.search_index, entry.problem
+                entries.append(entry)
     return entries
 
 
@@ -292,7 +391,20 @@ class OperationLogPage(QWidget):
         self.resolve_device = resolve_device
         self.folder = Path(repository.root) / "logs"
         self.entries: list[LogEntry] = []
-        self.signature: tuple[str, float, int] | None = None
+        self.signature: tuple | None = None
+        self.log_bounds: dict[Path, tuple[tuple[int, int], set[str]]] = {}
+        self.paths: dict[str, list[Path]] = {}
+        self.reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="log-reader")
+        self.destroyed.connect(
+            lambda *_args, reader=self.reader: reader.shutdown(wait=False, cancel_futures=True)
+        )
+        self.job: Future | None = None
+        self.poller = QTimer(self)
+        self.poller.setInterval(50)
+        self.poller.timeout.connect(self.finish_read)
+        self.debounce = QTimer(self)
+        self.debounce.setSingleShot(True)
+        self.debounce.timeout.connect(self.apply_filter)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(12)
@@ -324,7 +436,9 @@ class OperationLogPage(QWidget):
         self.search.setPlaceholderText("搜索事件、设备或详情")
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(180)
-        self.search.textChanged.connect(lambda _text: self.apply_filter())
+        self.search.textChanged.connect(
+            lambda _text: self.debounce.start(140) if len(self.entries) > 250 else self.apply_filter()
+        )
         bar.addWidget(self.search, 1)
         refresh = QPushButton("刷新")
         refresh.setProperty("buttonSize", "compact")
@@ -377,11 +491,18 @@ class OperationLogPage(QWidget):
             self.summary.setText(str(exc))
 
     def refresh_days(self) -> None:
-        days = (
-            sorted((p.stem for p in self.folder.glob("*.jsonl")), reverse=True)
-            if self.folder.is_dir()
-            else []
-        )
+        self.paths = {}
+        for path in sorted(self.folder.glob("*.jsonl"), reverse=True):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            key = stat.st_mtime_ns, stat.st_size
+            if path not in self.log_bounds or self.log_bounds[path][0] != key:
+                self.log_bounds[path] = (key, _bounds(path))
+            for day in self.log_bounds[path][1]:
+                self.paths.setdefault(day, []).append(path)
+        days = sorted(self.paths, reverse=True)
         current = self.day.currentData()
         if [self.day.itemData(i) for i in range(self.day.count())] != days:
             self.day.blockSignals(True)
@@ -398,17 +519,37 @@ class OperationLogPage(QWidget):
     def load(self, force: bool = False) -> None:
         self.refresh_days()
         day = self.day.currentData()
-        path = self.folder / f"{day}.jsonl" if day else None
-        try:
-            stat = path.stat() if path else None
-        except OSError:
-            stat = None
-        signature = (str(path), stat.st_mtime, stat.st_size) if stat else None
+        paths = self.paths.get(day, [])
+        signature = (day, tuple((path, self.log_bounds[path][0]) for path in paths))
         if not force and signature == self.signature:
             return
+        if self.job:
+            if not force and self.signature and day == self.signature[0]:
+                return
+            self.job.cancel()
+            self.job = None
         self.signature = signature
-        self.entries = read_log(path) if path and stat else []
-        self.apply_filter()
+        if sum(self.log_bounds[path][0][1] for path in paths) > 262144:
+            self.job = self.reader.submit(local_entries, paths, day)
+            self.summary.setText("正在读取日志…")
+            self.poller.start()
+        else:
+            self.entries = local_entries(paths, day)
+            self.apply_filter()
+
+    def finish_read(self):
+        if self.job is not None and not self.job.done():
+            return
+        self.poller.stop()
+        if self.job is None:
+            return
+        job, self.job = self.job, None
+        try:
+            self.entries = job.result()
+            self.apply_filter()
+        except Exception as exc:
+            self.summary.setText(f"读取日志失败 · {exc}")
+            self.signature = None
 
     def apply_filter(self) -> None:
         button = self.category.checkedButton()
@@ -438,10 +579,12 @@ class OperationLogPage(QWidget):
         self.empty.setVisible(not shown)
 
     def search_text(self, entry: LogEntry) -> str:
+        if self.resolve_device is None or entry.device == "—":
+            return entry.search_index
         name = ""
         if self.resolve_device is not None and entry.device != "—":
             name = self.resolve_device(entry.device) or ""
-        return f"{entry.event} {entry.label} {entry.device} {name} {entry.summary}".lower()
+        return entry.search_index + " " + name.lower()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)

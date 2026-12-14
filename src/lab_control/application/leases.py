@@ -56,6 +56,13 @@ class ResourceLeases:
         with self._lock:
             return owner in self._owners.values() or owner in self._files
 
+    def holds_all(self, owner: str, resources: tuple[str, ...]) -> bool:
+        with self._lock:
+            keys = self.keys(resources)
+            return all(self._owners.get(key) == owner for key in keys) and (
+                self.root is None or keys.issubset(self._files.get(owner, {}))
+            )
+
     def probes_active(self) -> bool:
         with self._lock:
             return bool(self._shared_unknown_owners or self.owner("discovery:unknown_alias"))

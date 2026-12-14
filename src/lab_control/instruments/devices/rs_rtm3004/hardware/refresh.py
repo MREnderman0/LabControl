@@ -83,7 +83,9 @@ def verify_refresh(config, folder, *, timebase=None):
 
         app.sessions.factory = factory
         key = app.add(config)
-        report["identity"] = jsonable(app.connect(key, configure_acquisition=False).result(60))
+        report["identity"] = jsonable(
+            app.connect(key, configure_acquisition=False, allow_auto_record=False).result(60)
+        )
         report["stages"].update(identity="passed", compatibility_connection="passed")
         session = app.sessions.sessions[key]
         adapter = session.adapter
@@ -269,7 +271,7 @@ def verify_refresh(config, folder, *, timebase=None):
                 report["stages"]["restoration"] = "passed"
                 app.sessions.disconnect(key)
                 report["reconnected_identity"] = jsonable(
-                    app.connect(key, configure_acquisition=False).result(60)
+                    app.connect(key, configure_acquisition=False, allow_auto_record=False).result(60)
                 )
                 session = app.sessions.sessions[key]
                 adapter = session.adapter

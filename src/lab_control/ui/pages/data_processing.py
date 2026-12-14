@@ -34,10 +34,16 @@ def processing_notice(results):
     errors = [f"{row['device']}：{row['error']}" for row in results if row.get("error")]
     empty = "、".join(row["device"] for row in results if row.get("frames") == 0 and not row.get("error"))
     parts = []
+    if len(results) > 1 and any("missing" in item for item in results):
+        missing = sum(bool(item.get("missing")) for item in results)
+        parts.append(
+            f"预期 {len(results)} 台 · 成功 {len(results) - len(errors)} · 失败 {len(errors) - missing} · 缺失 {missing}"
+        )
     if errors:
         parts.append(("处理失败" if len(errors) == len(results) else "部分失败") + " · " + "；".join(errors))
     if empty:
         parts.append(f"{empty} 未采到数据（0 帧）" if errors else f"处理完成 · {empty} 未采到数据（0 帧）")
+    parts.extend(f"{r['device']}：{r['warning']}" for r in results if r.get("warning") and not r.get("error"))
     return "；".join(parts)
 
 
@@ -65,6 +71,9 @@ class DataProcessingPage(QWidget):
         self.title.setObjectName("pageTitle")
         header.addWidget(self.title)
         header.addStretch()
+        check = QPushButton("异常核对与补导")
+        check.clicked.connect(self.review_history)
+        header.addWidget(check)
         add = QPushButton("添加数据目录")
         add.clicked.connect(self.add_root)
         header.addWidget(add)
@@ -114,6 +123,10 @@ class DataProcessingPage(QWidget):
         self.process_button.setToolTip("整理数据并自动生成 PNG 图片")
         self.process_button.clicked.connect(lambda: self.process(self.entry) if self.entry else None)
         bar.addWidget(self.process_button)
+        self.csv_button = QPushButton("另存 CSV")
+        self.csv_button.setToolTip("从选中设备的原始帧重新导出至新目录，保留现有文件")
+        self.csv_button.clicked.connect(self.export_csv)
+        bar.addWidget(self.csv_button)
         self.cancel_button = QPushButton("取消处理")
         self.cancel_button.clicked.connect(lambda: self.service.cancel(self.entry) if self.entry else None)
         self.cancel_button.hide()
@@ -155,6 +168,16 @@ class DataProcessingPage(QWidget):
             return
         if not self.service.closed:
             self.scan_future = self.service.read_worker.submit(self.service.catalog.scan)
+
+    def review_history(self) -> None:
+        from lab_control.ui.pages.history_check import HistoryCheck
+
+        if self.scan_future is not None:
+            self.message.setText("正在读取历史记录，请等待列表加载完成。")
+            return
+        dialog = HistoryCheck(self.service, tuple(e for e in self.entries if e.scope == self.scope), self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def add_root(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "添加历史采集目录")
@@ -252,6 +275,9 @@ class DataProcessingPage(QWidget):
             completed = 0
             damaged = ""
             for device in entry.devices:
+                if device.error:
+                    damaged = device.error
+                    continue
                 try:
                     completed += current_result(result_home(entry.folder, device)) is not None
                 except (OSError, ValueError, TypeError) as exc:
@@ -270,6 +296,8 @@ class DataProcessingPage(QWidget):
                 status = notice
             elif reason:
                 status = reason
+            elif warnings := "；".join(f"{d.label}：{d.warning}" for d in entry.devices if d.warning):
+                status = f"采集有提示 · {status} · {warnings}"
             item.setText(3, status)
             item.setToolTip(3, status)
             for button in buttons:
@@ -279,6 +307,7 @@ class DataProcessingPage(QWidget):
             cancel.setVisible(busy and job.get("action") == "process")
             if self.entry and self.entry.key == key:
                 self.process_button.setEnabled(not busy and process_allowed)
+                self.csv_button.setEnabled(not busy and process_allowed and self.devices.currentIndex() >= 0)
                 self.cancel_button.setVisible(busy and job.get("action") == "process")
                 self.progress.setVisible(busy)
                 if busy:
@@ -319,6 +348,11 @@ class DataProcessingPage(QWidget):
                     self.message.setText(
                         processing_notice(result)
                         or "处理完成，PNG 图片已自动保存，可点击“打开处理目录”查看。"
+                    )
+                elif isinstance(result, dict) and result.get("exported"):
+                    self.message.setText(
+                        f"另存完成 · {result['exported']}"
+                        + (f"\n{result['warning']}" if result.get("warning") else "")
                     )
                 else:
                     self.message.setText("操作完成")
@@ -399,6 +433,10 @@ class DataProcessingPage(QWidget):
             self.open_device_button.setEnabled(False)
             return
         device = self.entry.devices[self.devices.currentIndex()]
+        self.detail_label.setText(
+            f"{self.entry.name}\n采集开始：{self.entry.started} · {len(self.entry.devices)} 台设备"
+            + (f"\n采集提示：{device.warning}" if device.warning else "")
+        )
         self.open_device_button.setEnabled(bool(self.selected_device_id()))
         try:
             result = current_result(result_home(self.entry.folder, device))
@@ -413,6 +451,14 @@ class DataProcessingPage(QWidget):
 
     def process(self, entry: RecordingEntry) -> None:
         self._run(lambda: self.service.process(entry))
+
+    def export_csv(self) -> None:
+        entry, index = self.entry, self.devices.currentIndex()
+        if entry is None or index < 0:
+            return
+        parent = QFileDialog.getExistingDirectory(self, "另存选中设备的 CSV · 请选择原采集目录外的位置")
+        if parent:
+            self._run(lambda: self.service.export_csv(entry, index, Path(parent)))
 
     def _run(self, action) -> None:
         try:

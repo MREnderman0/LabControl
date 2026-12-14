@@ -84,6 +84,27 @@ class WaveRunner9404MAdapter(LecroySingle, ScpiAdapter):
     supports_stream_acquisition = True
     _acquisition_context: AcquisitionContext | None = None
 
+    def active_connection(self):
+        """Use VICP only when the scope explicitly reports TCPIP instead of LXI."""
+        import re
+
+        from lab_control.domain.connections import network_host
+
+        cfg = self.config
+        host = network_host(cfg.resource)
+        if cfg.transport != "visa" or not host or not self.identity or not self.identity.serial:
+            return None
+        status = self.transport.query(MEMORY_QUERIES["mode"]).strip().upper()
+        if not re.fullmatch(rb"WARNING\s*:\s*CURRENT REMOTE CONTROL INTERFACE IS TCPIP[.]?", status):
+            return None
+        return replace(
+            cfg,
+            transport="vicp",
+            resource=f"vicp://{host}:1861",
+            expected_serial=self.identity.serial,
+            aliases=tuple(dict.fromkeys((cfg.resource, *cfg.aliases))),
+        )
+
     def remember(self, values: dict[str, Any]) -> None:
         cached = getattr(self, "_settings", {}).copy()
         if any(

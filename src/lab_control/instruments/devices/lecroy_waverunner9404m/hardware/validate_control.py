@@ -657,7 +657,7 @@ def verify(
 
         app.sessions.factory = factory
         key = app.add(config)
-        identity = app.connect(key, configure_acquisition=False).result(timeout=120)
+        identity = app.connect(key, configure_acquisition=False, allow_auto_record=False).result(timeout=120)
         report["identity"] = jsonable(identity)
         report["stages"].update(identity="passed", connection="passed")
         test = Verification(app, key, folder, report)
@@ -672,7 +672,9 @@ def verify(
         report["reconnections"] = []
         for attempt in range(3):
             app.sessions.disconnect(key)
-            actual = app.connect(key, configure_acquisition=False).result(timeout=120)
+            actual = app.connect(key, configure_acquisition=False, allow_auto_record=False).result(
+                timeout=120
+            )
             same = actual.key == identity.key and test.snapshot() == original
             report["reconnections"].append(
                 {"attempt": attempt + 1, "identity": jsonable(actual), "unchanged": same}
@@ -729,7 +731,9 @@ def verify(
                     app.monitoring.stop(test.device_id).result(timeout=120)
                     if app.sessions.sessions[test.device_id].state in {"error", "degraded"}:
                         app.sessions.disconnect(test.device_id)
-                        app.connect(test.device_id, configure_acquisition=False).result(timeout=120)
+                        app.connect(
+                            test.device_id, configure_acquisition=False, allow_auto_record=False
+                        ).result(timeout=120)
                         cast(AuditTransport, test.adapter.transport).writes_allowed = True
                     test.restore_parameters(original)
                 final = test.snapshot()

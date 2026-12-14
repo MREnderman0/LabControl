@@ -185,6 +185,12 @@ class AgentPolicy:
                 fail("查看设备未获授权")
             return deepcopy(grant)
 
+    @staticmethod
+    def channels_allowed(grant, channels, require_full_scope=False):
+        return grant.get("full_device_access") or (
+            not require_full_scope and not set(channels).difference(grant["channels"])
+        )
+
     def check(
         self,
         client_id: str,
@@ -205,7 +211,7 @@ class AgentPolicy:
             if device not in grant["devices"] or action not in grant["actions"]:
                 fail("设备或操作超出实验授权")
             if not grant.get("full_device_access"):
-                if require_full_scope or set(channels) - set(grant["channels"]):
+                if not self.channels_allowed(grant, channels, require_full_scope):
                     fail("通道超出实验授权")
                 if operation and operation not in grant["operations"]:
                     fail("参数能力未获授权")

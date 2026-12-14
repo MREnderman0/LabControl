@@ -62,21 +62,28 @@ def reading_db(path):
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
 
 
-def history(root, preset_id, row_id):
+def history(root, preset_id, row_id, *, skipped=None):
     batches = []
     parent = root / "监视列表记录"
     paths = chain(
         parent.glob("*/trend.sqlite3"), parent.glob("*_" + preset_suffix(preset_id) + "/*/trend.sqlite3")
     )
     for path in paths:
-        with closing(reading_db(path)) as db:
-            batch = db.execute(
-                "SELECT started,state,error FROM batch WHERE preset=? AND EXISTS "
-                "(SELECT 1 FROM rows WHERE id=?)",
-                (preset_id, row_id),
-            ).fetchone()
-        if batch:
-            batches.append((path, *batch))
+        try:
+            with closing(reading_db(path)) as db:
+                batch = db.execute(
+                    "SELECT started,state,error FROM batch WHERE preset=? AND EXISTS "
+                    "(SELECT 1 FROM rows WHERE id=?)",
+                    (preset_id, row_id),
+                ).fetchone()
+            if batch:
+                datetime.fromisoformat(batch[0]).astimezone()
+                if batch[1] not in {"open", "complete", "error"}:
+                    raise ValueError("批次状态无效")
+                batches.append((path, *batch))
+        except (OSError, sqlite3.Error, ValueError, OverflowError, TypeError) as exc:
+            if skipped is not None:
+                skipped.append((path, str(exc)))
     return sorted(batches, key=lambda b: b[1], reverse=True)
 
 
@@ -176,26 +183,33 @@ def chart_data(path: Path, row_id: str, limits=None, pixels=1200):
         x, y, unit, note = [], [], "", ""
         bucket = None
         first = None
-        low = high = last = (0, 0.0, 0.0)
+        low = high = last = (0, 0.0, 0.0, 0, 0.0)
+        segment = previous_segment = 0
+        gap_at = 0.0
 
         def flush():
+            nonlocal previous_segment
             if first is not None:
-                for _, t, v in sorted({first, low, high, last}):
+                for _, t, v, span, gap in sorted({first, low, high, last}):
+                    if span != previous_segment:
+                        x.append(gap)
+                        y.append(float("nan"))
+                    previous_segment = span
                     x.append(t)
                     y.append(v)
 
         for order, (stamp, value, u, status) in enumerate(db.execute(sql, args)):
-            idx = int((stamp - lo) / width)
-            if value is None or idx != bucket:
+            idx = min(max(1, pixels) - 1, int((stamp - lo) / width))
+            if idx != bucket:
                 flush()
                 first = None
                 bucket = idx
             if value is None:
-                x.append(stamp)
-                y.append(float("nan"))
+                segment += 1
+                gap_at = stamp
                 note = f"{datetime.fromtimestamp(stamp):%m-%d %H:%M:%S}  {status}"
                 continue
-            point = (order, stamp, value)
+            point = (order, stamp, value, segment, gap_at)
             if first is None:
                 first = low = high = point
             if value < low[2]:
@@ -205,4 +219,7 @@ def chart_data(path: Path, row_id: str, limits=None, pixels=1200):
             last = point
             unit = u
         flush()
+        if segment != previous_segment:
+            x.append(gap_at)
+            y.append(float("nan"))
         return x, y, unit, note

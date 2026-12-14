@@ -58,6 +58,7 @@ class SwitchBoardAdapter:
     def __init__(self, config: ConnectionConfig, transport: SwitchWire) -> None:
         self.transport = transport
         self.schema = capability_schema(config)
+        self.bound_bridge = bool(config.usb_instance_id)
         self.last_command = ""
         self.last_rx = b""
         self.partial_line = b""
@@ -67,6 +68,30 @@ class SwitchBoardAdapter:
         self.send_uncertain = False
 
     def identify(self) -> DeviceIdentity:
+        for _ in range(2 if self.bound_bridge else 1):
+            received = self._identity_reply()
+            if self._has_identity(received):
+                return DeviceIdentity("自制", MODEL, confidence="model_only", raw=FIRMWARE_ID.decode("ascii"))
+            # A quiet bridge or an incomplete expected line isn't proof of
+            # another instrument. Never retry an unrelated reply or an output.
+            pending = received.lstrip(b"\xff")
+            if len(received) >= MAX_RX or not (FIRMWARE_ID + b"\r").startswith(pending):
+                raise DeviceError("开关板身份校验失败，回复与 ESP32-S32 Board! 不符", "identity_mismatch")
+            if not self.bound_bridge:
+                raise DeviceError("开关板身份校验未收到完整回包，请核对所选串口", "identity_mismatch")
+        raise DeviceError(
+            f"开关板身份校验超时，同一串口两次未收到完整回包，末次收到 {len(received)} 字节",
+            "timeout",
+        )
+
+    @staticmethod
+    def _has_identity(received: bytes | bytearray) -> bool:
+        return any(
+            line.lstrip(b"\xff").removesuffix(b"\r") == FIRMWARE_ID
+            for line in received[:MAX_RX].split(b"\n")[:-1]
+        )
+
+    def _identity_reply(self) -> bytes:
         self.transport.receive()  # Discard bytes buffered before this request.
         self.transport.send(b"*IDN?\n")
         deadline = time.monotonic() + REPLY_TIMEOUT_SECONDS
@@ -76,12 +101,9 @@ class SwitchBoardAdapter:
             if not chunk:
                 break
             received.extend(chunk)
-            if any(
-                line.lstrip(b"\xff").removesuffix(b"\r") == FIRMWARE_ID
-                for line in received[:MAX_RX].split(b"\n")[:-1]
-            ):
-                return DeviceIdentity("自制", MODEL, confidence="model_only", raw=FIRMWARE_ID.decode("ascii"))
-        raise DeviceError("开关板身份校验失败，未收到 ESP32-S32 Board! 完整回包", "identity_mismatch")
+            if self._has_identity(received):
+                break
+        return bytes(received[:MAX_RX])
 
     def capabilities(self) -> CapabilitySet:
         return self.schema

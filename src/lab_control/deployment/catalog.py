@@ -141,6 +141,12 @@ def cache_directories() -> tuple[Path, ...]:
 
 
 def user_cache() -> Path:
+    # Maintenance must never create the second inventory root on legacy workstations.
+    # Keep explicit data-root overrides independent of the per-user installation cache.
+    if os.name == "nt" and "LOCALAPPDATA" in os.environ:
+        from lab_control.storage.runtime import default_home
+
+        return default_home() / "maintenance/packages"
     return Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "LabControl/maintenance/packages"
 
 
@@ -212,6 +218,20 @@ def release_issues(component: dict, caches: tuple[Path, ...], *, distribution: s
 
 def default_components(manifest: dict) -> list[str]:
     return [c["id"] for c in manifest["components"] if c["scope"] == "common" and not c.get("members")]
+
+
+def recommended_components(manifest: dict, configs) -> tuple[set[str], set[str]]:
+    """Suggest specific material, never every alternative in a driver group."""
+    needed = required_components(configs)
+    common = set(default_components(manifest))
+    selected = {"msvc-runtime"}
+    if not configs:
+        selected.add("rs-visa")
+    for component in manifest["components"]:
+        key = component["id"]
+        if key in needed and key in common and component.get("size") and component.get("sha256"):
+            selected.add(key)
+    return selected, needed
 
 
 def model_components(models) -> list[str]:

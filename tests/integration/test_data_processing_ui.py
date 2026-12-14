@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QImage, QRawFont
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QFileDialog, QPushButton
 
 from lab_control.application.processing import ProcessingService
 from lab_control.application.processing_figures import generate_pngs
@@ -285,6 +285,34 @@ def test_history_classification_device_detail_process_and_corrupt_result(qtbot, 
     entry = next(e for e in page.entries if e.scope == "batch")
     page.open_entry(entry)
     assert page.devices.count() == 2
+
+
+def test_history_exposes_gap_and_reexports_selected_device_without_modifying_source(
+    qtbot, service, tmp_path, monkeypatch
+):
+    source = make_record(tmp_path / "data")
+    (source.raw_folder / "acquisition-events.jsonl").write_text(
+        '{"event":"acquisition_interrupted","id":"first","started_at":"2026-10-31T02:00:01+00:00"}\n',
+        encoding="utf-8",
+    )
+    service.catalog.add_root(source.root)
+    page = DataProcessingPage(SimpleNamespace(runtime=SimpleNamespace(processing=service), records={}))
+    qtbot.addWidget(page)
+    page.resize(1280, 720)
+    page.show()
+    page.set_scope("single_device")
+    qtbot.waitUntil(lambda: len(page.entries) == 1)
+    entry = page.entries[0]
+    assert "1 次采集缺口" in page.rows[entry.key][1].toolTip(3)
+    page.open_entry(entry)
+    assert "未恢复" in page.detail_label.text()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path))
+    page.csv_button.click()
+    qtbot.waitUntil(lambda: not page.operations and "另存完成" in page.message.text())
+    assert "1 次采集缺口" in page.message.text()
+    assert not list(source.folder.glob("*.csv"))
+    (exported,) = tmp_path.glob("*_CSV_*")
+    assert (exported / "数据_00001.csv").is_file()
 
 
 def test_navigation_offers_offline_tabs_without_connected_devices(qtbot, tmp_path):

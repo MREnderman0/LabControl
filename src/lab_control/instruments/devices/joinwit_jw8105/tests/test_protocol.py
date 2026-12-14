@@ -232,6 +232,23 @@ def test_invalid_module_option_is_rejected() -> None:
         Jw8105Adapter(MockFrameTransport([]), DEFINITION.profile, config(options=("module=3",)))
 
 
+def test_serial_uses_configured_deadline_and_spaces_complete_requests(monkeypatch):
+    from lab_control.transport.read_wait import acquisition_read_wait
+
+    wire = jw_transport.Jw8105SerialTransport("COM20", 3)
+    wire.handle = type("Reader", (), {"timeout": 3})()
+    sent, sleeps = [], []
+    monkeypatch.setattr(wire, "write", sent.append)
+    monkeypatch.setattr(jw_transport, "read_framed", lambda _: b"ok")
+    monkeypatch.setattr(jw_transport.time, "sleep", sleeps.append)
+    with acquisition_read_wait(transport=wire):
+        assert wire.handle.timeout == 3
+        wire.query_frame(b"module1")
+        wire.query_frame(b"module2")
+    assert sent == [b"module1", b"module2"]
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= 0.0251
+
+
 def test_serial_frame_timeout_closes_poisoned_handle(monkeypatch) -> None:
     transport = object.__new__(jw_transport.Jw8105SerialTransport)
     transport.lock = threading.RLock()

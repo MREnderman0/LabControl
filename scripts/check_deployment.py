@@ -92,16 +92,34 @@ def main() -> int:
     parser.add_argument("--distribution", choices=("online", "offline"), default="online")
     parser.add_argument("--cache", type=Path, action="append")
     parser.add_argument("--component", action="append", default=[])
+    parser.add_argument("--config", type=Path, help="Check a specific workstation's required materials")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     try:
+        unresolved = {}
+        if args.config:
+            from lab_control.application.config import load_config
+            from lab_control.deployment.catalog import required_components
+
+            required = required_components(load_config(args.config))
+            options = {row["id"]: row.get("members") for row in load_manifest()["components"]}
+            selected = set(args.component) | {key for key in required if not options[key]}
+            for group in sorted(required):
+                if options[group] and not selected.intersection(options[group]):
+                    unresolved[group] = sorted(options[group])
+            args.component = sorted(selected)
         result = check(
             release=args.release,
             caches=tuple(args.cache) if args.cache else None,
             distribution=args.distribution,
             selected=args.component,
         )
-    except (ValueError, OSError) as exc:
+        if args.config:
+            result.update(selected_components=args.component, choose_driver=unresolved)
+            if unresolved:
+                result["passed"] = False
+                result["errors"].append("Select confirmed controller drivers using --component")
+    except (ValueError, OSError, KeyError) as exc:
         result = {"passed": False, "errors": [str(exc)]}
     if args.report:
         from lab_control.deployment.environment import export_report

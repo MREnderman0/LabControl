@@ -191,7 +191,7 @@ def verify(
         app.sessions.factory = factory
         device = app.add(config)
         stage = "identity"
-        identity = app.connect(device, configure_acquisition=False).result(30)
+        identity = app.connect(device, configure_acquisition=False, allow_auto_record=False).result(30)
         report["identity"] = jsonable(identity)
         report["protocol"] = "VISA SOCKET" if config.resource.endswith("::SOCKET") else "VXI-11"
         report["environment"]["visa"] = str(app.visa.manager.visalib)
@@ -396,7 +396,7 @@ def verify(
                     session = app.sessions.sessions[device]
                     if session.state in {"error", "degraded"}:
                         app.sessions.disconnect(device)
-                        app.connect(device, configure_acquisition=False).result(30)
+                        app.connect(device, configure_acquisition=False, allow_auto_record=False).result(30)
                     restored = on_worker(lambda a: a.restore(initial))
                     report["restoration"] = restored
                     report["stages"]["restoration"] = {
@@ -409,7 +409,9 @@ def verify(
                         "setting_writes": False,
                     }
                 app.sessions.disconnect(device)
-                identity = app.connect(device, configure_acquisition=False).result(30)
+                identity = app.connect(device, configure_acquisition=False, allow_auto_record=False).result(
+                    30
+                )
                 report["reconnected_identity"] = jsonable(identity)
                 report["reconnected_snapshot"] = on_worker(lambda a: a.snapshot())
                 differences = Keysight53220aAdapter.snapshot_differences(

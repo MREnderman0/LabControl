@@ -19,7 +19,7 @@ from lab_control.domain.instruments import (
     utc_now,
 )
 from lab_control.domain.recording import RecordingError
-from lab_control.storage.recording import Recording
+from lab_control.storage.recording import Recording, check_frame_capacity, reservation_bytes
 from lab_control.transport.read_wait import acquisition_read_wait
 
 if TYPE_CHECKING:
@@ -62,7 +62,10 @@ class RecordedAcquisitionRunner:
         resume_state: Any = None
         last_valid_at = ""
         run_started = time.monotonic()
+        index = 0
+        recording.record_interval = record_interval
         try:
+            check_frame_capacity(request)
             if before_io:
                 before_io(session)
             manager.repository.audit(
@@ -73,10 +76,11 @@ class RecordedAcquisitionRunner:
                 count=count,
                 mode=mode,
             )
-            recording.note_event("acquisition_started", {"requested_count": count})
+            recording.note_event(
+                "acquisition_started", {"requested_count": count, "record_interval": record_interval}
+            )
             manager.prepare_first_acquisition(session, request)
             run = run_factory(request, session.stop) if run_factory else None
-            index = 0
             next_save = 0.0
             while run is not None or (not session.stop.is_set() and (count is None or index < count)):
                 # Revoked authorization/cancellation before the next read is not
@@ -98,9 +102,7 @@ class RecordedAcquisitionRunner:
                     break
                 started = time.monotonic()
                 save_due = started >= next_save
-                if save_due and not recording.reserve(
-                    max(65536, request.points * len(request.channels) * 32 + 4096)
-                ):
+                if save_due and not recording.reserve(reservation_bytes(request)):
                     raise RecordingError(
                         recording.outcome(), "recording_failed" if recording.error else "recording_paused"
                     )
@@ -149,6 +151,8 @@ class RecordedAcquisitionRunner:
                             recording.outcome(), "recording_failed" if recording.error else "recording_paused"
                         )
                     next_save = started + (record_interval or 0)
+                else:
+                    recording.skip_frame()
                 manager.emit(
                     "measurement",
                     device_id,
@@ -165,6 +169,8 @@ class RecordedAcquisitionRunner:
                 due = started + interval
                 if run is None and session.stop.wait(0 if cadence == "fastest" else max(0.0, due - now)):
                     break
+            if count is not None and index != count:
+                recording.mark_interrupted("acquisition_stopped", f"提前结束，已采集 {index}/{count} 帧")
             recording.finish()
             recording.thread.join()
             if recording.error:
@@ -174,6 +180,7 @@ class RecordedAcquisitionRunner:
             primary_error = exc
             session.last_error = str(exc)
             code = getattr(exc, "code", "")
+            recording.mark_interrupted(code or "acquisition_failed", str(exc))
             if io_started and code == "configuration_changed":
                 # A complete reply with changing settings invalidates the old
                 # configuration, not the transport. This direct API still ends
@@ -252,9 +259,15 @@ class RecordedAcquisitionRunner:
                     {
                         "complete": primary_error is None
                         and not cleanup_errors
-                        and (count is None or recording.committed == count)
+                        and (count is None or index == count)
+                        and recording.planned_saves == recording.received == recording.committed
                         and (run_factory is None or not session.stop.is_set()),
                         "requested_count": count,
+                        "acquired": index,
+                        "planned_saves": recording.planned_saves,
+                        "record_interval": record_interval,
+                        "received": recording.received,
+                        "committed": recording.committed,
                         "requested_stop": session.stop.is_set(),
                         "error": str(primary_error) if primary_error else "",
                         "cleanup_errors": [str(error) for error in cleanup_errors],

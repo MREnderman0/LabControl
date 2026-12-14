@@ -49,6 +49,48 @@ def select(dashboard, keys):
         card.enabled.setChecked(key in keys)
 
 
+def test_overview_owns_only_the_batch_it_started(overview, qtbot):
+    runtime, _, dashboard, keys, _ = overview
+    independent, selected = keys[:2]
+    select(dashboard, [selected])
+    service = runtime.monitoring
+    service.start(
+        independent, (AcquisitionRequest("scalar", quantity="power"),), interval=0.1, recording=True
+    )
+    task = service.tasks[independent]
+    dashboard.refresh()
+    assert dashboard.sample_button.text() == "一键开始采样"
+    dashboard.toggle_sampling()
+    finish_batch(runtime, dashboard, [selected], qtbot)
+    assert service.tasks[independent] is task and task.running and task.recording
+    service.stop(independent).result(10)
+
+
+def test_timed_overview_counts_only_after_recording_preparation(overview, qtbot, monkeypatch):
+    runtime, _, dashboard, keys, _ = overview
+    selected = keys[0]
+    select(dashboard, [selected])
+    release = threading.Event()
+    create = runtime.repository.create_recording
+
+    def prepare(*args, **kwargs):
+        assert release.wait(8)
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(runtime.repository, "create_recording", prepare)
+    dashboard.duration_input.setText("1")
+    try:
+        dashboard.toggle_sampling()
+        task = runtime.monitoring.tasks[selected]
+        qtbot.wait(1150)
+        assert task.running and task.recording_preparation and dashboard._timed_stop_timer.isActive()
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: not dashboard._timed_stop_timer.isActive(), timeout=6000)
+    runtime.monitoring.stop(selected).result(10)
+    assert task.sequence and task.recorder.committed
+
+
 def finish_batch(runtime, dashboard, keys, qtbot):
     service = runtime.monitoring
     qtbot.waitUntil(

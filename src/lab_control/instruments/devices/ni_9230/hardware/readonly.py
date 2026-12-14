@@ -45,7 +45,9 @@ def verify(config, folder, *, root=None, duration=1, input_condition=""):
                     raise DeviceError("Saved asset mismatch", "identity_conflict")
                 device = record["id"] if record else app.add(config)
                 for stage in ("connection", "reconnection"):
-                    identity = app.connect(device, configure_acquisition=False).result(timeout=60)
+                    identity = app.connect(
+                        device, configure_acquisition=False, allow_auto_record=False
+                    ).result(timeout=60)
                     report["identity"] = jsonable(identity)
                     report["stages"][stage] = report["stages"]["identity"] = "passed"
                     stage = "parameter_read"

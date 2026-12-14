@@ -6,9 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import QDoubleSpinBox
 
-from lab_control.application.acquisition_pipeline import validate_cadence
-from lab_control.application.catalog import instrument_category
-from lab_control.domain.instruments import ValidationError
+from lab_control.application.monitor_timing import workspace_timing
 
 
 class MonitoringIntervalSpinBox(QDoubleSpinBox):
@@ -42,31 +40,10 @@ def monitoring_intervals(controller, device_id: str, mode: str) -> tuple[float, 
     return options["interval"], None
 
 
-def monitoring_options(controller, device_id: str, mode: str) -> dict:
-    category = instrument_category(controller.records.get(device_id, {}))
-    default_interval = {
-        "optical_spectrometer": 10.0,
-        "power_supply": 1.0,
-        "spectrum_analyzer": 0.5,
-        "oscilloscope": 0.5,
-        "optical_power_meter": 0.5,
-    }.get(category, 0.0)
-    key = f"monitor-timing/{mode}/{device_id}"
-    preferences = controller.runtime.monitoring_preferences
-    if key not in preferences:
-        preferences[key] = controller.runtime.repository.load_workspace(key, {}) if device_id else {}
-    stored = preferences[key]
-    task = controller.runtime.monitoring.snapshots().get(device_id, {})
-    values = task if task.get("running") else stored
-    try:
-        interval = (
-            0.0 if values.get("cadence") == "fastest" else float(values.get("interval", default_interval))
-        )
-        validate_cadence(interval, "interval")
-    except (AttributeError, TypeError, ValueError, ValidationError):
-        interval = default_interval
-    # Old independent save/CSV preferences never throttle the new UI path.
-    return dict(interval=interval, record_interval=None, cadence="interval", csv_interval=5)
+def monitoring_options(controller, device_id: str, mode: str, *, task: dict | None = None) -> dict:
+    if task is None:
+        task = controller.runtime.monitoring.snapshots().get(device_id, {})
+    return workspace_timing(controller.runtime, device_id, mode, controller.records.get(device_id, {}), task)
 
 
 def save_monitoring_interval(

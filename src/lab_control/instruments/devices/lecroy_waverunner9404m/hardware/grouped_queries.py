@@ -74,7 +74,9 @@ def verify(config, folder: Path):
 
         app.sessions.factory = factory
         key = app.add(config)
-        report["identity"] = jsonable(app.connect(key, configure_acquisition=False).result(120))
+        report["identity"] = jsonable(
+            app.connect(key, configure_acquisition=False, allow_auto_record=False).result(120)
+        )
         report["environment"]["visa"] = str(app.visa.manager.visalib)
         report["stages"].update(identity="passed", connection="passed")
         test = Verification(app, key, folder, report)

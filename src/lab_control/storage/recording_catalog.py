@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import numpy as np
 from lab_control.domain.processing import RecordedDevice, RecordingEntry
 from lab_control.storage.batch_manifest import BATCH_FILE, load_batch
 from lab_control.storage.layout import manifest, raw_folder
+from lab_control.storage.recording_source import journal_integrity, source_warning
 from lab_control.storage.repository import Repository
 
 PROCESSING_FOLDER = "数据处理"
@@ -71,6 +73,17 @@ def _derived(device: RecordedDevice) -> bool:
     return bool(device.metadata.get("derived") or device.metadata.get("source"))
 
 
+def _history_status(device: RecordedDevice) -> RecordedDevice:
+    """Summaries and the event journal suffice for the list. Read frames only on demand."""
+    if device.error:
+        return device
+    evidence = journal_integrity(device.folder).snapshot()
+    for key, value in device.summary.items():
+        if key in evidence and not evidence[key]:
+            evidence[key] = value
+    return replace(device, warning=source_warning(device, evidence=evidence))
+
+
 def _batch_members(folder: Path, batch_id: str) -> list[RecordedDevice]:
     try:
         manifest_doc = load_batch(folder)
@@ -78,11 +91,29 @@ def _batch_members(folder: Path, batch_id: str) -> list[RecordedDevice]:
         return []
     if manifest_doc and manifest_doc["batch_id"] != batch_id:
         return []
+    if manifest_doc:
+        declared = []
+        for name, run_id in manifest_doc["members"].items():
+            child = folder / name
+            expected = {"scope": "batch", "batch_id": batch_id, "run_id": run_id, "slot_label": name}
+            if linked(child) or not child.is_dir() or not (raw_folder(child) / "recording.json").is_file():
+                declared.append(RecordedDevice(child, expected, error=f"批次成员缺失或不可读取：{name}"))
+                continue
+            device = read_device(child)
+            if not device.error and (
+                _derived(device)
+                or device.metadata.get("batch_id") != batch_id
+                or device.metadata.get("scope") != "batch"
+                or device.metadata.get("run_id") != run_id
+            ):
+                device = RecordedDevice(child, expected, error=f"批次成员与清单标识不一致：{name}")
+            declared.append(device)
+        return declared
     members = []
     for child in folder.iterdir():
         if child.name in {PROCESSING_FOLDER, ".processing-cache", BATCH_FILE} or linked(child):
             continue
-        if not child.is_dir() or (manifest_doc and child.name not in manifest_doc["members"]):
+        if not child.is_dir():
             continue
         if not any(
             (raw_folder(child) / name).is_file()
@@ -92,9 +123,7 @@ def _batch_members(folder: Path, batch_id: str) -> list[RecordedDevice]:
         device = read_device(child)
         if _derived(device):
             continue
-        if device.error and manifest_doc:
-            members.append(device)
-        elif device.metadata.get("scope") == "batch" and device.metadata.get("batch_id") == batch_id:
+        if device.metadata.get("scope") == "batch" and device.metadata.get("batch_id") == batch_id:
             members.append(device)
     if not manifest_doc and len(members) < 2 and not folder.name.endswith(f"_batch_{batch_id}"):
         # A single unmarked legacy child may have been copied to an unrelated folder.
@@ -108,6 +137,8 @@ def validate_operation_scope(entry: RecordingEntry) -> None:
     if folder.parent == folder or linked(folder) or not entry.devices:
         raise ValueError("采集目录范围无效")
     for original in entry.devices:
+        if original.error:
+            raise ValueError(original.error)
         device = read_device(original.folder)
         if (
             device.error
@@ -155,6 +186,7 @@ def validate_operation_scope(entry: RecordingEntry) -> None:
 
 def scan_recordings(roots: tuple[Path, ...]) -> tuple[RecordingEntry, ...]:
     devices: dict[Path, RecordedDevice] = {}
+    manifests: dict[Path, str] = {}
     for root in roots:
         if not root.is_dir():
             continue
@@ -163,6 +195,12 @@ def scan_recordings(roots: tuple[Path, ...]) -> tuple[RecordingEntry, ...]:
         root = root.resolve()
         for parent, children, files in os.walk(root, followlinks=False):
             folder = Path(parent)
+            if BATCH_FILE in files:
+                try:
+                    if batch_doc := load_batch(folder):
+                        manifests[folder] = batch_doc["batch_id"]
+                except (OSError, ValueError):
+                    pass
             children[:] = [
                 name
                 for name in children
@@ -181,12 +219,14 @@ def scan_recordings(roots: tuple[Path, ...]) -> tuple[RecordingEntry, ...]:
         batch_id = device.metadata.get("batch_id")
         if device.metadata.get("scope") == "batch" and isinstance(batch_id, str) and batch_id:
             batches.setdefault(device.folder.parent, set()).add(batch_id)
+    for folder, declared_id in manifests.items():
+        batches[folder] = {declared_id}
     grouped_members = set()
     for batch_folder, ids in batches.items():
         if len(ids) != 1:
             continue
         for member in _batch_members(batch_folder, next(iter(ids))):
-            devices.setdefault(member.folder, member)
+            devices[member.folder] = member
             grouped_members.add(member.folder)
     grouped: dict[Path, list[RecordedDevice]] = {}
     for device in devices.values():
@@ -202,7 +242,7 @@ def scan_recordings(roots: tuple[Path, ...]) -> tuple[RecordingEntry, ...]:
                 folder,
                 scope,
                 min(filter(None, starts), default="时间未知"),
-                tuple(sorted(members, key=lambda d: d.label)),
+                tuple(_history_status(d) for d in sorted(members, key=lambda d: d.label)),
             )
         )
 

@@ -116,7 +116,7 @@ def verify(config, channels=()):
             return adapter
 
         app.sessions.factory = logged
-        app.connect(device, configure_acquisition=False).result()
+        app.connect(device, configure_acquisition=False, allow_auto_record=False).result()
         session = app.sessions.sessions[device]
 
         def snapshot():
@@ -186,7 +186,7 @@ def verify(config, channels=()):
         report["stages"][stage] = "passed"
         stage = "reconnect"
         app.sessions.disconnect(device)
-        reconnected = app.connect(device, configure_acquisition=False).result()
+        reconnected = app.connect(device, configure_acquisition=False, allow_auto_record=False).result()
         if reconnected != identity:
             raise DeviceError("Identity changed on reconnect", "identity_conflict")
         report["stages"][stage] = "passed"

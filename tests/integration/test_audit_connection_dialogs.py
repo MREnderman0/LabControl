@@ -57,7 +57,12 @@ def test_noop_adapter_form_preserves_hidden_connection_fields_and_limits(
     window = QWidget()
     qtbot.addWidget(window)
     window.records = {"fixture": {"config": asdict(current)}}
-    window.runtime = SimpleNamespace(configure_device=lambda key, config: saved.append(config))
+
+    def configure(key, config, *, expected_record):
+        assert expected_record == window.records[key]
+        saved.append(config)
+
+    window.runtime = SimpleNamespace(configure_device=configure)
     window.refresh = lambda: None
     window._failed = pytest.fail
     monkeypatch.setattr(QDialog, "exec", lambda self: 1)

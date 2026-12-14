@@ -138,7 +138,7 @@ def commission(config, folder, *, root, channels=None, unit="C", duration=8.0, d
         )
         app.inventory.select_resource(device, config.resource, follow_address=follow_address)
         stage = "compatibility_connection"
-        app.connect(device, configure_acquisition=False).result()
+        app.connect(device, configure_acquisition=False, allow_auto_record=False).result()
         report["stages"][stage] = dict(state="passed")
         session = app.sessions.sessions[device]
         adapter = session.adapter

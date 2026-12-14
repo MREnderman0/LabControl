@@ -106,9 +106,16 @@ class VendorSdkDiscoveryProvider:
         seen = set()
         for config in self.configurations:
             if not config.sdk_path:
-                from lab_control.application.environment import find_sdk
+                from lab_control.application.environment import SDK_LIBRARIES, find_sdk
+                from lab_control.domain.instruments import DeviceError
 
                 config = replace(config, sdk_path=find_sdk(config.transport))
+                if not config.sdk_path:
+                    filename = SDK_LIBRARIES[config.transport][0]
+                    raise DeviceError(
+                        f"{config.transport} 未找到兼容的 {filename}，请在环境与修复中核对 SDK 路径",
+                        "driver_missing",
+                    )
             key = config.transport, config.sdk_path
             if key in seen:
                 continue
@@ -121,7 +128,7 @@ class VendorSdkDiscoveryProvider:
             )
             if enumerate_resources:
                 for item in enumerate_resources(config):
-                    descriptor = {"enumeration": "vendor SDK metadata; no open"}
+                    descriptor: dict[str, object] = {"enumeration": "vendor SDK metadata; no open"}
                     adapter = config.adapter
                     if isinstance(item, SdkResource):
                         matches = [
@@ -152,6 +159,11 @@ class VendorSdkDiscoveryProvider:
                             else (parts[1] if len(parts) == 2 and parts[0].upper() == "PICO" else "")
                         )
                     )
+                    # Preserve the enumerated serial separately from any saved
+                    # expected_serial copied into the selected configuration.
+                    descriptor.update(adapter=adapter, transport=config.transport, serial=serial)
+                    if isinstance(item, SdkResource) and not item.available:
+                        descriptor["available"] = False
                     result.append(
                         DiscoveryCandidate(
                             config

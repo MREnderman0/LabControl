@@ -538,7 +538,8 @@
           "ser2pl64.inf",
           "ser2pl_1.inf",
           "ser2pl_2.inf"
-        ]
+        ],
+        "driver_versions": ["5.2.12.0", "3.9.7.0"]
       },
       "installation": {
         "state": "pending",

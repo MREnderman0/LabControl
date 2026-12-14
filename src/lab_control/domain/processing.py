@@ -20,6 +20,7 @@ class RecordedDevice:
     metadata: dict[str, Any]
     summary: dict[str, Any] = field(default_factory=dict)
     error: str = ""
+    warning: str = ""
 
     @property
     def label(self) -> str:

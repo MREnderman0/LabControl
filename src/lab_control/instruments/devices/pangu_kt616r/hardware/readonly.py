@@ -91,7 +91,7 @@ def verify(
                 raise DeviceError("Endpoint belongs to another model", "identity_conflict")
             asset = runtime.add(config)
             report["inventory_id"] = asset
-            identity = runtime.connect(asset, configure_acquisition=False).result()
+            identity = runtime.connect(asset, configure_acquisition=False, allow_auto_record=False).result()
             report["identity"] = jsonable(identity)
             stages[stage] = {"state": "passed", "reason": "选定 TCP 端点返回了两块完整的 FC04 寄存器"}
             stages["identity"] = {"state": "blocked", "reason": "型号由现场指定，协议未提供可核验的序列号"}
@@ -123,7 +123,7 @@ def verify(
                 time.sleep(min(1, remaining))
             stage = "reconnect"
             runtime.sessions.disconnect(asset)
-            again = runtime.connect(asset, configure_acquisition=False).result()
+            again = runtime.connect(asset, configure_acquisition=False, allow_auto_record=False).result()
             report["final_snapshot"] = jsonable(runtime.sessions.submit(asset, "status").result())
             if again != identity:
                 raise DeviceError("Reconnect identity changed", "identity_conflict")

@@ -100,6 +100,11 @@ class Task(Grant):
     task_id: str
 
 
+class Tasks(Grant):
+    history_limit: int = Field(default=200, ge=0, le=200)
+    history_offset: int = Field(default=0, ge=0)
+
+
 class Stop(Task):
     request_id: str = Field(min_length=1, max_length=128)
 
@@ -120,6 +125,9 @@ class Artifact(Grant):
 
 class Recordings(Grant):
     device_id: str = ""
+    recording_id: str = Field(default="", max_length=128)
+    limit: int = Field(default=50, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
 
 
 class Process(Request):
@@ -139,7 +147,8 @@ class Experiment(Grant):
     recording_ids: ExperimentRecordingIds | None = None
 
 
-class ProcessingResults(Recordings):
+class ProcessingResults(Grant):
+    device_id: str = ""
     recording_id: str = ""
     profile_id: str = ""
 
@@ -161,10 +170,22 @@ TOOLS = (
     ("resolve_slot", Slot, "解析槽位当前绑定及指纹；结果是快照，不锁定设备或扩大授权。", True),
     ("get_capabilities", Device, "读取连接会话的能力、单位、通道、范围与副作用说明。", True),
     ("get_device_state", Device, "读取缓存的会话、监测和记录状态；输出未知不能解释为关闭。", True),
-    ("connect_device", Connect, "连接指定资产或复用会话；默认跳过会改变设置的采集初始化。", False),
+    ("get_live_state", Grant, "一次读取授权内的缓存设备状态和活动任务，不取历史，不访问设备。", True),
+    (
+        "connect_device",
+        Connect,
+        "连接或复用会话，默认跳过采集初始化。先查看结果 record_on_connect 的本机策略、活动状态与可见任务 ID，再决定是否启动记录。",
+        False,
+    ),
     ("disconnect_device", Request, "断开空闲设备；活动任务必须先明确停止并完成收尾。", False),
     ("read_parameters", Read, "通过设备原 worker 读取参数；需设备读取权限，记录期间可能拒绝。", False),
-    ("preview_change", Preview, "校验并预览单项修改；五分钟有效，绑定会话及配置版本。", True),
+    (
+        "preview_change",
+        Preview,
+        "完整参数只校验。partial=true 且 read_merge 缺少字段时，需 read_parameters 权限并等待设备读回。"
+        "预览不执行写入，五分钟内有效，绑定会话及配置版本。",
+        False,
+    ),
     ("apply_change", Apply, "执行已预览且获授权的修改；request_id 防重，冲突需重新规划。", False),
     (
         "save_frame",
@@ -172,17 +193,38 @@ TOOLS = (
         "采集指定数据源一次，保存 PNG、CSV 或两者。client 目标返回可下载的任务文件；目录由客户端解释。",
         False,
     ),
-    ("acquire_once", Capture, "采集一帧并保存，立即返回 task_id；不接受客户端确认标志。", False),
+    (
+        "acquire_once",
+        Capture,
+        "采集一帧并保存。将返回的 data.id 用作 task_id，按 complete 核对通道完整性。",
+        False,
+    ),
     ("start_monitoring", Monitor, "启动监测并返回任务；软件负责采集节奏，断线不停止。", False),
     ("start_recording", Monitor, "启动逐帧记录并返回任务；参数锁保留至二进制收尾完成。", False),
-    ("list_tasks", Grant, "查看授权设备的近期任务，包括其他协作者创建的任务。", True),
-    ("get_task_status", Task, "查看任务结果和记录收尾状态；中断或未知结果不得重发写入。", True),
-    ("get_latest_measurement", Latest, "读取最近有效测量摘要及真实时间，不额外访问设备。", True),
+    ("list_tasks", Tasks, "查看授权内活动任务和分页历史。history_limit=0 仅返回活动任务。", True),
+    (
+        "get_task_status",
+        Task,
+        "记录结果中 complete 表示采样完整性，recording_status 表示保存状态。中断或未知结果不得重发写入。",
+        True,
+    ),
+    (
+        "get_latest_measurement",
+        Latest,
+        "仅读取指定通道的缓存。不可用时 code 区分未采到、过载和数据过期。",
+        True,
+    ),
     ("stop_task", Stop, "请求停止指定任务并排空记录；已接受命令不能撤回，输出不自动改变。", False),
     ("list_artifacts", Artifacts, "列出授权范围内的实验文件引用；无任意目录浏览能力。", True),
     ("get_artifact", Artifact, "获取产物元数据与下载路径；下载时再次检查实验授权。", True),
     ("get_processing_capabilities", ProcessingCapabilities, "查看已授权型号支持的指标处理能力。", True),
-    ("list_recordings", Recordings, "列出授权范围内的规范记录 ID、实际通道及可用性。", True),
+    (
+        "list_recordings",
+        Recordings,
+        "按设备或 recording_id 分页列举记录。verification 区分已核验、缓存、未核验和变更。"
+        "verification_required 时按 recording_id 单独查询。处理前仍会完整校验。",
+        True,
+    ),
     ("start_processing", Process, "提交离线指标任务；同输入默认复用结果，force 显式重新计算。", False),
     ("start_experiment", Experiment, "从 recording_ids 指定的记录计算，或按型号声明有限采数后计算。", False),
     ("list_processing_results", ProcessingResults, "列出已保存的指标结果引用；不重新计算。", True),
@@ -260,7 +302,7 @@ def create_mcp_server(service) -> Server:
         "LabControl",
         version="1.0",
         instructions=(
-            "先查看授权与设备能力。仅操作明确选定的资产。写入先预览，使用唯一 request_id。"
+            "先查看授权与设备能力。仅操作明确选定的资产。写入先预览，使用唯一 request_id。任务返回的 data.id 用作 task_id。"
             "超时或不确定结果先查询任务，禁止换 ID 重发。采集由软件调度，不用循环调用工具模拟采样。"
             "测量错误、模拟结果和未实测状态必须如实说明。"
         ),

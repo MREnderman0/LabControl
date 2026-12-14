@@ -209,7 +209,9 @@ def verify(config: ConnectionConfig, folder: Path, *, phase: str = "readonly") -
 
         app.sessions.factory = factory
         device_id = app.add(config)
-        report["identity"] = jsonable(app.connect(device_id, configure_acquisition=False).result(60))
+        report["identity"] = jsonable(
+            app.connect(device_id, configure_acquisition=False, allow_auto_record=False).result(60)
+        )
         report["stages"].update(identity="passed", connection="passed")
         report["environment"]["visa"] = str(app.visa.manager.visalib)
         session = app.sessions.sessions[device_id]
@@ -244,7 +246,7 @@ def verify(config: ConnectionConfig, folder: Path, *, phase: str = "readonly") -
         report["reconnections"] = []
         for attempt in range(3):
             app.sessions.disconnect(device_id)
-            identity = app.connect(device_id, configure_acquisition=False).result(60)
+            identity = app.connect(device_id, configure_acquisition=False, allow_auto_record=False).result(60)
             current = app.sessions.sessions[device_id]
             assert isinstance(current.adapter, DHO924Adapter)
             final = current.worker.submit(snapshot, current.adapter).result(60)

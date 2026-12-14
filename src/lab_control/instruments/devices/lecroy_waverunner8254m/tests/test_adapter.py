@@ -36,6 +36,16 @@ def frame(ch):
     return f"C{ch}:WF ALL,#3350".encode() + desc + struct.pack("4b", 12, -8, 0, ch)
 
 
+def test_header_off_all_reply_keeps_descriptor_guards():
+    from lab_control.instruments.common.lecroy_waveform import waveform
+
+    payload = frame(1).removeprefix(b"C1:WF ")
+    np.testing.assert_array_equal(waveform(payload, 1).values, [-3.0, -1.0, -0.75])
+    for raw, ch in [(b"JUNK " + payload, 1), (payload, 2), (payload[:-2], 1)]:
+        with pytest.raises(DeviceError):
+            waveform(raw, ch)
+
+
 def snapshot(channels, *, enabled=b"ON", dt=b"1 MS"):
     return (
         [(f"C{ch}:TRA?", enabled) for ch in channels]

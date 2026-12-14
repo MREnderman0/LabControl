@@ -118,6 +118,7 @@ class Keithley2701Adapter(ScpiAdapter):
         return channels
 
     def refresh_capabilities(self) -> None:
+        self.capability_details["idle_readback"] = "scan_state"
         channels = self._inputs(self._slots(self._query("*OPT?")), self._query("ROUT:SCAN?"))
         if self.pt100 is not None:
             self.capability_details.update(reading_quantity="temperature", reading_unit="°C")

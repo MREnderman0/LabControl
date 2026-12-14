@@ -25,6 +25,7 @@ from lab_control.storage.recording_catalog import (
     read_json,
     validate_operation_scope,
 )
+from lab_control.storage.recording_source import check_offline_wals
 from lab_control.storage.recording_workers import conversion_cleanup_pending
 from lab_control.storage.repository import Repository
 
@@ -49,12 +50,16 @@ class ProcessingService:
         with self.lock:
             self.jobs[key].update(values)
 
-    def check_idle(self, entry: RecordingEntry, *, allow_corrupt=False) -> None:
+    def check_idle(self, entry: RecordingEntry, *, allow_corrupt=False, allow_recovery=False) -> None:
         if not entry.folder.is_dir() or linked(entry.folder):
             raise ValueError("采集目录已不存在或是目录链接，请刷新列表")
         if self.active(entry.folder):
             raise ValueError("此记录正在采集、收尾或转换，请等待完成")
         for device in entry.devices:
+            if device.error:
+                if allow_corrupt:
+                    continue
+                raise ValueError(device.error)
             if conversion_cleanup_pending(device.folder):
                 raise ValueError("CSV 转换进程仍在退出，暂时不能操作记录")
             raw = raw_folder(device.folder)
@@ -69,7 +74,9 @@ class ProcessingService:
             if state and (state.get("binary_done") is False or state.get("analysis_state") == "generating"):
                 raise ValueError("记录尚未完成收尾或 CSV 转换，请检查采集状态")
             if any(raw.glob("segment-*.sqlite3-wal")) and not state.get("binary_done"):
-                raise ValueError("原始数据库仍有活动写入，请待收尾后重试")
+                if not (allow_corrupt or allow_recovery):
+                    raise ValueError("记录未正常收尾，只允许核实离线副本后处理或另存 CSV")
+                check_offline_wals(raw)
 
     def _submit(self, entry: RecordingEntry, action: str, operation) -> Future:
         with self.lock:
@@ -85,7 +92,11 @@ class ProcessingService:
                 for key, job in self.jobs.items()
             ):
                 raise ValueError("此采集记录已有任务，请等待完成或取消处理")
-            self.check_idle(entry, allow_corrupt=action == "process")
+            self.check_idle(
+                entry,
+                allow_corrupt=action == "process",
+                allow_recovery=action in {"export_csv", "check_history"},
+            )
             reservation = self.repository.record_access.acquire(entry.folder)
             cancel = threading.Event()
             self.cancel_events[entry.key] = cancel
@@ -101,7 +112,11 @@ class ProcessingService:
 
         def run():
             try:
-                self.check_idle(entry, allow_corrupt=action == "process")
+                self.check_idle(
+                    entry,
+                    allow_corrupt=action == "process",
+                    allow_recovery=action in {"export_csv", "check_history"},
+                )
                 self._update(entry.key, state="running")
                 value = operation(cancel)
                 failed = isinstance(value, list) and value and all(item.get("error") for item in value)
@@ -139,8 +154,8 @@ class ProcessingService:
 
         def operation(cancel):
             results = []
-            for device in entry.devices:
-                device = read_device(device.folder)
+            for original in entry.devices:
+                device = original if original.error else read_device(original.folder)
                 if cancel.is_set():
                     raise ProcessingCancelled("处理已取消，已完成设备的结果保留")
                 self._update(
@@ -159,6 +174,13 @@ class ProcessingService:
                     )
 
                 try:
+                    if device.error:
+                        raise ValueError(device.error)
+                    if entry.scope == "batch" and (
+                        device.metadata.get("run_id") != original.metadata.get("run_id")
+                        or device.metadata.get("batch_id") != original.metadata.get("batch_id")
+                    ):
+                        raise ValueError("批次成员标识已经变化，请刷新记录")
                     result = process_device(
                         device,
                         entry.folder,
@@ -166,7 +188,7 @@ class ProcessingService:
                         lambda done, total: self._update(entry.key, done=done, total=total),
                         finalize=figures,
                     )
-                    frames = read_json(filesystem_path(result) / "result.json", {})["frames"]
+                    saved = read_json(filesystem_path(result) / "result.json", {})
                     self._update(entry.key, stage="整理图片目录")
                     images = image_home(entry.folder, device)
                     publish_pngs(result, images, cancel)
@@ -176,7 +198,9 @@ class ProcessingService:
                             "source": str(device.folder),
                             "result": str(result),
                             "images": str(images),
-                            "frames": frames,
+                            "frames": saved["frames"],
+                            "warning": saved.get("warning", ""),
+                            "complete": saved.get("complete", False),
                             "error": "",
                         }
                     )
@@ -188,13 +212,49 @@ class ProcessingService:
                             "device": device.label,
                             "source": str(device.folder),
                             "result": "",
+                            "missing": not device.folder.is_dir() or device.error.startswith("批次成员缺失"),
                             "error": str(exc),
                         }
                     )
-                self._update(entry.key, results=list(results))
+                missing = sum(bool(item.get("missing")) for item in results)
+                succeeded = sum(not item["error"] for item in results)
+                self._update(
+                    entry.key,
+                    results=list(results),
+                    expected=len(entry.devices),
+                    succeeded=succeeded,
+                    missing=missing,
+                    failed=len(results) - succeeded - missing,
+                )
             return results
 
         return self._submit(entry, "process", operation)
+
+    def check_history(self, entry: RecordingEntry, index: int) -> Future:
+        from lab_control.storage.history_check import check_recording
+
+        def operation(cancel):
+            return check_recording(entry.devices[index].folder, cancel)
+
+        return self._submit(entry, "check_history", operation)
+
+    def export_csv(self, entry: RecordingEntry, index: int, parent: Path) -> Future:
+        """Standalone rebuild of one device. Never resume into the source or a prior export."""
+        from lab_control.storage.analysis import export_analysis
+
+        device = entry.devices[index]
+        parent = parent.resolve(strict=True)
+        if not parent.is_dir() or parent.is_relative_to(entry.folder.resolve()):
+            raise ValueError("请在原始采集目录外选择另存位置")
+        destination = parent / f"{device.folder.name}_CSV_{uuid4().hex[:8]}"
+
+        def operation(_cancel):
+            self._update(entry.key, stage="另存 CSV", device=device.label)
+            export_analysis(device.folder, destination, cancel=_cancel)
+            evidence = read_json(raw_folder(destination) / "source-integrity.json", {})
+            return {"exported": str(destination), "warning": evidence.get("warning", "")}
+
+        return self._submit(entry, "export_csv", operation)
 
     def cancel(self, entry: RecordingEntry) -> None:
         with self.lock:

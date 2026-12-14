@@ -49,6 +49,7 @@ class Presets:
 
     def __init__(self, repository):
         self.repository = repository
+        self.row_locked = lambda key: False
         self.items = tuple(
             Preset(p["name"], tuple(WatchRow(**r) for r in p["rows"]), p["id"], p.get("pinned", False))
             for p in repository.load_workspace(self.key, [])
@@ -65,6 +66,9 @@ class Presets:
 
     def save(self, items):
         items = tuple(items)
+        rows = {p.id: p.rows for p in items}
+        if any(self.row_locked(p.id) and p.rows != rows.get(p.id) for p in self.items):
+            raise ValidationError("记录期间已锁定本批次的监视量、参数及阈值，请在保存结束后修改")
         if sum(p.pinned for p in items) > 1:
             raise ValidationError("首页只能置顶一个监视预设")
         for p in items:

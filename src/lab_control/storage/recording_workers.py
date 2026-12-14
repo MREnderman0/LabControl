@@ -116,11 +116,16 @@ class BinaryRecordingWriter:
                 if item is None:
                     recording.event.wait()
                     continue
+                if isinstance(item, format.JournalEntry):
+                    recording.write_event(item)
+                    recording.wake()
+                    continue
                 sequence, batch, size = item
                 started = time.perf_counter()
                 path = recording.segments.append(sequence, batch)
                 with recording.lock:
                     recording.committed += 1
+                    recording.integrity.frame(batch)
                     recording.buffered -= 1
                     recording.buffer_bytes -= size
                     recording.last_path, recording.write_seconds = path, time.perf_counter() - started
@@ -220,6 +225,18 @@ class CsvConversionSupervisor:
                     break
                 recording.csv_event.wait(0.1 if process else min(0.25, max(0.01, next_at - time.monotonic())))
             if recording.folder.exists():
+                if (
+                    recording.context.layout_version == 2
+                    and recording.prepare_storage
+                    and recording.committed
+                    and not recording.error
+                    and not recording.csv_error
+                ):
+                    from lab_control.storage.analysis import validate_final_checkpoint
+
+                    validate_final_checkpoint(
+                        recording.folder, recording.committed, len(recording.segments.paths)
+                    )
                 format._atomic_json(
                     recording.raw_folder / "summary.json",
                     recording.snapshot() | {"version": 1, "segments": recording.segments.paths},

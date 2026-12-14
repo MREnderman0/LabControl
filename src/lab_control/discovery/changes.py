@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
 from lab_control.discovery.addresses import can_recheck_network_conflict
@@ -35,6 +34,7 @@ class DiscoveryChanges:
         self.previous = {}
         self.enabled = False
         self.retry_hosts: dict[str, tuple[int, float]] = {}
+        self.retry_static: dict[str, tuple[int, float]] = {}
 
     @staticmethod
     def snapshot(items):
@@ -42,6 +42,11 @@ class DiscoveryChanges:
 
     def note_arrivals(self, name, batch):
         for key, candidate in batch.items():
+            if candidate.source == "static_addresses":
+                # Different services of the same host may start independently.
+                if self.previous.get(name, {}).get(key) != candidate:
+                    self.retry_static[key[1]] = (0, time.monotonic() + 5)
+                continue
             if (
                 candidate.source in {"lan", "lease_hint", "dhcp_leases"}
                 and self.previous.get(name, {}).get(key) != candidate
@@ -58,6 +63,7 @@ class DiscoveryChanges:
                     "model_mismatch",
                 }:
                     self.retry_hosts.pop(network_host(item["resource"]), None)
+                    self.retry_static.pop(canonical_resource(item["resource"]), None)
 
     def observed(self, provider, items):
         with self.lock:
@@ -90,21 +96,15 @@ class DiscoveryChanges:
             or app.sessions.maintenance_active
         ):
             return
-        metadata_sources = {"configured", "static_addresses", "remembered_lan"}
+        metadata_sources = {"configured", "remembered_lan"}
         providers = [p for p in app.discovery.providers if p.name not in metadata_sources]
         batches = {}
         with self.lock:
             generation = self.generation
-        with ThreadPoolExecutor(
-            max_workers=max(1, len(providers)), thread_name_prefix="watch-enumerate"
-        ) as pool:
-            futures = {pool.submit(p.enumerate): p.name for p in providers}
-            for future in as_completed(futures):
-                try:
-                    batches[futures[future]] = self.snapshot(future.result())
-                except Exception:
-                    # An unavailable provider is not evidence of device removal.
-                    continue
+        for provider, result, error in app.discovery.enumeration.collect(providers, self.stop):
+            if error is None:
+                batches[provider.name] = self.snapshot(result)
+            # An unavailable provider is not evidence of device removal.
         if self.stop.is_set():
             return
         with self.lock:
@@ -116,12 +116,14 @@ class DiscoveryChanges:
             for name, batch in batches.items():
                 self.note_arrivals(name, batch)
             due = {host for host, (_, deadline) in self.retry_hosts.items() if deadline <= time.monotonic()}
+            static_due = {key for key, (_, end) in self.retry_static.items() if end <= time.monotonic()}
             changed = {
                 key[1]
                 for name, now in batches.items()
                 for key, candidate in now.items()
                 if self.previous.get(name, {}).get(key) != candidate
                 or network_host(candidate.config.resource) in due
+                or (name == "static_addresses" and key[1] in static_due)
             }
         if changed:
             # Keep other observations of the same endpoint together for admission.
@@ -158,7 +160,7 @@ class DiscoveryChanges:
                 if peers:
                     selected.append(Observations(name, peers))
             for provider in app.discovery.providers:
-                if provider.name in {"configured", "static_addresses"}:
+                if provider.name == "configured":
                     peers = tuple(
                         c for c in provider.enumerate() if canonical_resource(c.config.resource) in changed
                     )
@@ -169,6 +171,7 @@ class DiscoveryChanges:
             ).result()
             if result["state"] != "complete":
                 return
+            self.resolved(result)
         with self.lock:
             if generation != self.generation:
                 return
@@ -181,6 +184,13 @@ class DiscoveryChanges:
                 for c in batch.values()
                 if c.source in {"lan", "lease_hint", "dhcp_leases"}
             }
+            if "static_addresses" in batches:
+                saved = {key[1] for key in batches["static_addresses"]}
+                for endpoint, (attempt, _) in tuple(self.retry_static.items()):
+                    if endpoint not in saved or (endpoint in static_due and attempt >= 2):
+                        self.retry_static.pop(endpoint)
+                    elif endpoint in static_due:
+                        self.retry_static[endpoint] = (attempt + 1, time.monotonic() + (15, 45)[attempt])
             for host in tuple(self.retry_hosts):
                 attempts, _ = self.retry_hosts[host]
                 if host not in announced or (host in due and attempts >= 2):

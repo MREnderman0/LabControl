@@ -35,13 +35,15 @@
 | 工具 | 主要参数及行为 |
 | --- | --- |
 | `get_processing_capabilities` | 使用 `grant_id` 和 `device_id` 查询型号内置的指标处理项。 |
-| `list_recordings` | `grant_id`，可选 `device_id`；返回 recording_id、类型、实际通道、帧数、完整性与可用性 |
+| `list_recordings` | `grant_id`，可选 `device_id`、`recording_id`、`offset`、`limit`。每页默认 50 条，最多 200 条。返回记录 ID、类型、核验状态、可用性及已核实的通道、帧数和完整性 |
 | `start_processing` | `grant_id, device_id, request_id, recording_id, profile_id`，可选 parameters、allow_partial、force |
 | `start_experiment` | 使用 `grant_id, device_id, request_id, profile_id`，可选 `parameters`。通过 `recording_ids` 或 `capture_parameters` 选择输入。 |
 | `list_processing_results` | `grant_id`，可按 device_id、recording_id、profile_id 过滤 |
 | `get_processing_result` | 使用 `grant_id` 和 `result_id` 读取已保存的指标。 |
 
-提交返回原有 Agent 任务结构，任务标识字段是 `id`；后续传给 `get_task_status.task_id`。通用 state 沿用 accepted/running/stopping/completed/partial/failed/interrupted，并增加 cancelled；`phase` 区分 queued、acquiring、saving、validating、processing、publishing、completed 或 reused。progress 是处理器提供的 done/total，不假装是硬件采集百分比。completed 表示任务完成，不代表物理指标合格；partial 和每项 unavailable 必须由调用方单独判读。
+任务提交后，将响应的 `data.id` 传给 `get_task_status.task_id`。通用 state 包括 accepted/running/stopping/completed/partial/failed/interrupted/cancelled。`phase` 区分 queued、acquiring、saving、validating、processing、publishing、completed 或 reused。progress 是处理器提供的 done/total。completed 只表示任务完成，partial 和每项 unavailable 必须由调用方单独判读。
+
+记录列表按元数据、摘要和源文件时间及大小复用已核验结果，`verification` 分别标记 `cached`、`verified`、`unverified` 或 `changed`。每页最多为四份合计不超过 8 MiB 的新记录或变更记录使用空闲指标线程核验。遇到 `verification_required` 可用 `recording_id` 单独查询。线程繁忙或五秒内未完成时返回 `verification_pending`。未能核实通道范围的待核验项只向整机授权显示。处理前仍逐项完整校验原始文件。单份损坏记录可返回 `recording_unavailable`，其余记录仍可列举。
 
 `recording_ids` 接收 1 至 4096 个不同的记录 ID，与 `capture_parameters` 互斥。多个输入要求处理项声明 `supports_multiple_recordings=True`，记录均来自同一台授权设备且各含一帧。算法从 `MetricInput.frames()` 按提交顺序逐帧读取，并可用 `MetricInput.recording_ids` 获取完整来源。多条记录的结果以首条 `recording_id` 为索引，另存有序的 `recording_ids` 和包含全部记录内容的组合指纹。查询 `list_processing_results` 时按首条记录 ID 过滤。
 

@@ -178,6 +178,10 @@ class Inventory:
         with self.lock:
             return tuple(deepcopy(item) for item in self.records.values() if not empty_onboard_record(item))
 
+    def by_id(self, device_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            return deepcopy(self.records.get(device_id))
+
     def by_resource(self, resource: str) -> dict[str, Any] | None:
         with self.lock:
             return deepcopy(self._by_resource(resource))
@@ -267,6 +271,19 @@ class Inventory:
             timeout=profile.timeout,
             terminator=profile.terminator,
         )
+
+    def mark_skipped_aliases(self, scan_id: str, aliases: dict[str, list[str]]) -> None:
+        """An advertised alias is not a fresh identity or successful probe."""
+        with self.lock:
+            for key, resources in aliases.items():
+                row = self.records.get(key)
+                if row is None or row.get("scanRunId") != scan_id:
+                    continue
+                for resource in resources:
+                    entry = row["candidates"].get(resource, {})
+                    if entry.get("scanRunId") == scan_id and entry.get("probeReason") == "pending_probe":
+                        entry.update(probeReason="known_alias_skipped", presenceState="unknown")
+                self.repository.save(row)
 
     def merge(
         self,
@@ -430,7 +447,9 @@ class Inventory:
                         existing = target
             if existing is None and len(matches) == 1:
                 existing = matches[0]
-            record = existing or {
+            # Publish a replacement only after storage commits. A failed save
+            # must not leave a connected identity in the in-memory inventory.
+            record = deepcopy(existing) or {
                 "id": uuid4().hex,
                 "resources": [],
                 "candidates": {},
@@ -549,6 +568,16 @@ class Inventory:
                 record["identity"], record["identityKey"] = jsonable(identity), identity.key
                 if identity.key and reason not in {"cached_active_session", "announced_alias"}:
                     remember_identity(record, resource, identity, scan_id)
+                if (
+                    scan_id == "connected"
+                    and identity.key
+                    and record.get("dhcpBinding", {}).get("identityKey") == identity.key
+                    and (definition := DEVICE_DEFINITIONS.get(adapter))
+                    and definition.discovery_lan_config
+                ):
+                    follow_verified_address(record, resource, identity, candidate.config)
+                    # Connected is a reused label, never simultaneous scan evidence.
+                    retire_previous_hosts(record, resource, uuid4().hex)
                 if reason == "identified":
                     follow_verified_address(record, resource, identity, candidate.config)
                     if (
@@ -595,8 +624,14 @@ class Inventory:
                 record["identityConflict"] = {**jsonable(identity), "resource": resource}
             _promote_display_name(record)
             update_record_presence(record)
-            self.records[record["id"]] = record
             self.repository.save(record)
+            if existing is not None:
+                # Callers that retained the original inventory row must see all
+                # committed observations (including conflict removal) in place.
+                existing.clear()
+                existing.update(record)
+                record = existing
+            self.records[record["id"]] = record
             return record
 
     def edit(
@@ -623,7 +658,9 @@ class Inventory:
             self.repository.save(record)
             self.records[device_id] = record
 
-    def configure(self, device_id: str, config: ConnectionConfig) -> None:
+    def configure(
+        self, device_id: str, config: ConnectionConfig, *, expected_record: dict | None = None
+    ) -> None:
         """Attach an explicit adapter to one discovered resource.
 
         Serial enumeration publishes metadata for every port.  A confirmed
@@ -634,6 +671,21 @@ class Inventory:
             if device_id not in self.records:
                 raise DeviceError("设备记录不存在，请重新扫描", "device_not_found")
             record = deepcopy(self.records[device_id])
+            if expected_record is not None and any(
+                record.get(key) != expected_record.get(key)
+                for key in (
+                    "id",
+                    "config",
+                    "identityKey",
+                    "identityConflict",
+                    "primaryResourceExplicit",
+                    "adapterId",
+                    "dhcpBinding",
+                    "scanRunId",
+                    "connectionRevision",
+                )
+            ):
+                raise DeviceError("设备连接记录已变更，请重新打开配置窗口核对", "configuration_changed")
             normalized = canonical_resource(config.resource)
             for other in self.records.values():
                 if other["id"] == device_id:
@@ -679,6 +731,7 @@ class Inventory:
             record["candidates"][resource] = entry
             record["config"] = asdict(config)
             record["adapterId"] = config.adapter
+            record["connectionRevision"] = uuid4().hex
             record["discoveryState"] = "identified" if record.get("identity") else "unknown"
             record["probeReason"] = "manual_configured"
             record["lastError"] = ""

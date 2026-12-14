@@ -13,6 +13,10 @@ def worker_command(folder: Path) -> list[str]:
 
 def main() -> int:
     args = sys.argv[1:]
+    if args == ["--enumeration-worker"]:
+        from lab_control.discovery.native_worker import main as enumerate_native
+
+        return enumerate_native()
     if args and args[0] == "--apply-setup" and getattr(sys, "frozen", False):
         from lab_control.deployment.installer import main as apply_setup
 

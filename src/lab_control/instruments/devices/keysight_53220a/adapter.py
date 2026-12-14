@@ -175,7 +175,7 @@ class Keysight53220aAdapter(ScpiAdapter):
             result[path] = token(self.transport.query(path + "?"))
         return result
 
-    def write_setting(self, path: str, value: str) -> None:
+    def write_setting(self, path: str, value: str) -> str:
         # Only locally declared setting paths; no arbitrary learn-string replay.
         if any(c in value for c in '\r\n;"'):
             raise ValidationError("Invalid setting reply for restoration")
@@ -190,6 +190,7 @@ class Keysight53220aAdapter(ScpiAdapter):
         if not matches:
             raise DeviceError(f"{path}: requested {value}, returned {actual}", "readback_mismatch")
         self.check_error()
+        return actual
 
     def restore(self, original: dict[str, str]) -> dict[str, Any]:
         """Restore only declared settings; never restart an old acquisition or enable an output."""
@@ -247,6 +248,8 @@ class Keysight53220aAdapter(ScpiAdapter):
         self.check_error()
 
     def prepare_frequency(self, channel: int) -> None:
+        if self.acquisition_preparation.get("uncertain"):
+            raise DeviceError("请重新连接并核验计数器状态", "recovery_initialization_failed")
         before = self.snapshot()
         self.acquisition_preparation = {"before": before, "commands": [], "complete": False}
         self.capability_details["acquisition_preparation"] = self.acquisition_preparation
@@ -261,11 +264,28 @@ class Keysight53220aAdapter(ScpiAdapter):
         timeout = numeric(self.transport.query("SYST:TIM?"))
         if not 0.01 <= timeout <= 2000:
             raise ValidationError("Use a finite instrument measurement timeout")
+        # One authorized start requires a stopped counter, a single immediate
+        # sample and a known binary format. A failed write or verification cannot
+        # be retried by the normal read recovery path, even after a timeout.
+        self._prepared_channel = None
+        self.acquisition_preparation.update(after={}, commands=["ABOR"])
+        try:
+            self._configure_frequency(channel, before)
+            self.acquisition_preparation.update(complete=True, after=self.snapshot())
+        except Exception as exc:
+            self.acquisition_preparation.update(uncertain=True, error=str(exc))
+            raise DeviceError(
+                f"53220A 采集设置未确认，请重新连接并核验：{exc}", "recovery_initialization_failed"
+            ) from exc
+        self._prepared_channel = channel
+
+    def _configure_frequency(self, channel: int, before: dict[str, str]) -> None:
         self.transport.write("ABOR")
         if frequency_channel(before["SENS:FUNC"]) != channel:
             command = f'SENS:FUNC "FREQ {channel}"'
             self.acquisition_preparation["commands"].append(command)
             self.set_function(channel)
+            self.acquisition_preparation["after"]["SENS:FUNC"] = f"FREQ {channel}"
         settings = {
             "SENS:FREQ:GATE:TIME": before["SENS:FREQ:GATE:TIME"],
             "SENS:FREQ:GATE:SOUR": "TIME",
@@ -280,9 +300,7 @@ class Keysight53220aAdapter(ScpiAdapter):
         }
         for path, value in settings.items():
             self.acquisition_preparation["commands"].append(f"{path} {value}")
-            self.write_setting(path, value)
-        self._prepared_channel = channel
-        self.acquisition_preparation.update(complete=True, after=self.snapshot())
+            self.acquisition_preparation["after"][path] = self.write_setting(path, value)
 
     def acquisition_state(self, channel: int) -> dict[str, Any]:
         state = {
@@ -298,6 +316,7 @@ class Keysight53220aAdapter(ScpiAdapter):
             "TRIG:DEL",
             "SAMP:COUN",
             "CALC:STAT",
+            "CALC2:TRAN:HIST:STAT",
             "SENS:FREQ:GATE:SOUR",
             "SENS:FREQ:MODE",
             *OBSERVATIONS,
@@ -336,28 +355,43 @@ class Keysight53220aAdapter(ScpiAdapter):
         if self.identity is None:
             raise DeviceError("Identify before acquisition", "identity_required")
         channel = request.channels[0]
-        if self._prepared_channel != channel:
+        if self.acquisition_preparation.get("uncertain"):
+            raise DeviceError("请重新连接并核验计数器状态", "recovery_initialization_failed")
+        if self._prepared_channel != channel and request.allow_setup:
             self.prepare_frequency(channel)
         before = self.acquisition_state(channel)
+        if before["OUTP:STAT"] not in {"0", "+0", "OFF"}:
+            raise Unsupported("Gate 输出未关闭，请先在仪器上核对输出状态")
         if (
             frequency_channel(before["configuration"]) != channel
             or before["transfer_format"] != "REAL,64"
+            or before["byte_order"] != "NORM"
             or before["TRIG:SOUR"] != "IMM"
             or float(before["TRIG:COUN"]) != 1
             or float(before["SAMP:COUN"]) != 1
             or float(before["CALC:STAT"]) != 0
+            or float(before["CALC2:TRAN:HIST:STAT"]) != 0
             or float(before["TRIG:DEL"]) != 0
             or not 0.0001 <= before["gate_time"] <= 1000
             or before["SENS:FREQ:GATE:SOUR"] != "TIME"
         ):
             self._prepared_channel = None
             raise DeviceError(
-                "Counter measurement settings changed; stop and prepare again", "not_configured"
+                "Counter measurement settings changed; stop and prepare again",
+                "not_configured" if request.allow_setup else "acquisition_setup_required",
             )
+        if not request.allow_setup and token(self.transport.query("SYST:LANG?")) != "53220A":
+            raise Unsupported("53220A native SCPI mode is required; language was not changed")
         timeout = numeric(self.transport.query("SYST:TIM?"))
         if not 0.01 <= timeout <= 2000:
             raise ValidationError("Infinite measurement timeout is not supported")
-        self.transport.write("INIT:IMM")
+        try:
+            self.transport.write("INIT:IMM")
+        except Exception as exc:
+            self.acquisition_preparation.update(uncertain=True, error=str(exc), failed_command="INIT:IMM")
+            raise DeviceError(
+                f"53220A 触发结果未确认，请重新连接并核验：{exc}", "recovery_initialization_failed"
+            ) from exc
         bounded = getattr(self.transport, "query_binary_timeout", None)
         binary = getattr(self.transport, "query_binary", None)
         raw = (

@@ -40,6 +40,7 @@ from lab_control.transport.visa import VisaRuntime
 # If a driver cannot confirm closure, keep both handles and the global hardware
 # gate alive until process exit. Garbage collection must not release that gate.
 _UNRELEASED_RUNTIMES: list[Any] = []
+_WAITING_FOR_INPUTS = "已连接，暂无有效输入，等待通道就绪后自动记录"
 
 
 class ApplicationRuntime:
@@ -60,6 +61,7 @@ class ApplicationRuntime:
                 "Use --mock for simulated configurations; real inventory cannot contain simulation"
             )
         self.hardware = hardware
+        self.startup_config_path: Path | None = None
         # Pages share a per-device cache, populated lazily from persistent
         # workspace preferences by the common timing controls.
         self.monitoring_preferences: dict[str, dict[str, Any]] = {}
@@ -159,6 +161,7 @@ class ApplicationRuntime:
                 self.leases,
                 self.inventory,
                 self.probe,
+                isolate_native=hardware and visa is None,
                 normalize_discovery_config=normalize_discovery_config,
                 source_addresses=physical_ipv4_addresses if hardware else None,
             )
@@ -178,6 +181,9 @@ class ApplicationRuntime:
 
             self.connections = ConnectionRetry(self)
             self.monitoring.settings_sync.on_disconnect = self.connections.settings_failed
+            self.monitoring.settings_sync.on_inputs_ready = lambda key, adapter: self._record_after_connect(
+                key, adapter, resumed=True
+            )
             from lab_control.discovery.changes import DiscoveryChanges
 
             self.device_changes = DiscoveryChanges(self)
@@ -194,6 +200,9 @@ class ApplicationRuntime:
                 self.discovery.on_complete = self.connections.discovered
                 self.sessions.recovery.serial_route = self.serial_autoconnect.recovery_route
                 self.sessions.recovery.serial_verified = self.serial_autoconnect.verified_route
+            from lab_control.application.recording_policy import install_policies
+
+            install_policies(self)
         except Exception as failure:
             # Construction can fail after the scheduler or discovery worker starts.
             # Unwind every resource actually acquired, preserving the original error.
@@ -223,6 +232,8 @@ class ApplicationRuntime:
         if self.hardware and requires_manual_connection(config.adapter):
             raise ValidationError("该设备需要手动选择串口，扫描只枚举资源")
         definition = DEVICE_DEFINITIONS.get(config.adapter)
+        if definition and definition.discovery_enumeration_only:
+            raise ValidationError("该型号识别需要切换面板模式，扫描仅枚举资源")
         if definition and definition.readonly_probe:
             return definition.readonly_probe(config), config.adapter
         if definition and definition.discovery_identity:
@@ -273,7 +284,9 @@ class ApplicationRuntime:
             DiscoveryCandidate(config, "configured"), "manual", adapter=config.adapter
         )["id"]
 
-    def configure_device(self, device_id: str, config: ConnectionConfig) -> None:
+    def configure_device(
+        self, device_id: str, config: ConnectionConfig, *, expected_record: dict | None = None
+    ) -> None:
         """Apply an explicitly selected adapter to an existing inventory row."""
         from lab_control.domain.instruments import DeviceError
 
@@ -281,14 +294,14 @@ class ApplicationRuntime:
             raise ValidationError("Simulation runtime accepts mock transports only")
         if self.hardware and config.transport == "mock":
             raise ValidationError("Mock resources cannot be added to real inventory")
-        with self.discovery.lock, self.sessions.lock:
+        with self.discovery.lock, self.connections.condition, self.sessions.lock:
             self._check_connection_admission()
             if self.discovery.future and not self.discovery.future.done():
                 raise DeviceError("正在扫描并核验设备，请等待扫描完成后配置适配器", "scan_busy")
             session = self.sessions.sessions.get(device_id)
-            if session and (session.pending or session.state in {"busy", "connecting"}):
+            if session or self.connections.pending_intent(device_id):
                 raise DeviceError("设备正在执行任务，请先停止并断开连接", "task_busy")
-            self.inventory.configure(device_id, config)
+            self.inventory.configure(device_id, config, expected_record=expected_record)
             self.repository.audit(
                 "device_adapter_configured",
                 device_id=device_id,
@@ -302,6 +315,7 @@ class ApplicationRuntime:
         device_id: str,
         *,
         configure_acquisition: bool | None = True,
+        allow_auto_record: bool = True,
         admission: Callable[[DeviceIdentity | None], None] | None = None,
     ):
         from lab_control.domain.instruments import DeviceError
@@ -311,7 +325,12 @@ class ApplicationRuntime:
             self._check_connection_admission()
             if self.discovery.future and not self.discovery.future.done():
                 raise DeviceError("正在扫描并核验设备，请等待扫描完成后连接", "scan_busy")
-            return self._connect(device_id, configure_acquisition=configure_acquisition, admission=admission)
+            return self._connect(
+                device_id,
+                configure_acquisition=configure_acquisition,
+                admission=admission,
+                allow_auto_record=allow_auto_record,
+            )
 
     def _check_connection_admission(self) -> None:
         from lab_control.domain.instruments import DeviceError
@@ -379,7 +398,11 @@ class ApplicationRuntime:
         with self.discovery.lock, self.sessions.lock:
             self._check_connection_admission()
             # Discovery.lock is not reentrant; is_scanning acquires it again.
-            if (self.discovery.future and not self.discovery.future.done()) or self.sessions.sessions:
+            if (
+                (self.discovery.future and not self.discovery.future.done())
+                or getattr(self.discovery, "enumeration_active", lambda: False)()
+                or self.sessions.sessions
+            ):
                 raise DeviceError(
                     "请等待扫描完成，停止采集并断开所有设备后再打开安装向导", "maintenance_busy"
                 )
@@ -421,6 +444,7 @@ class ApplicationRuntime:
         device_id: str,
         *,
         configure_acquisition: bool | None = True,
+        allow_auto_record: bool = True,
         admission: Callable[[DeviceIdentity | None], None] | None = None,
         manual: bool = False,
     ) -> Future[DeviceIdentity]:
@@ -430,14 +454,38 @@ class ApplicationRuntime:
         from lab_control.discovery.addresses import verified_connection
 
         config = verified_connection(record)
+        if self.hardware:
+            config = self.network_recovery.initial_config(record, config)
+        if self.hardware and config.transport == "serial" and config.usb_instance_id:
+            from lab_control.discovery.serial_routes import policy
+
+            if policy(config.adapter) != "instrument_serial":
+                config = self.serial_autoconnect.bridge_route(config)
         from lab_control.application.connection_preferences import qualified_connection
 
         config, firmware = qualified_connection(record, config, self.repository, self.visa)
+
+        def persist_identity(actual: ConnectionConfig, identity: DeviceIdentity) -> None:
+            moved_bridge = (
+                actual.transport == "serial"
+                and actual.usb_instance_id
+                and actual.resource != record["config"]["resource"]
+            )
+            self.inventory.merge(
+                DiscoveryCandidate(actual, "serial" if moved_bridge else "configured"),
+                "connected",
+                identity,
+                config.adapter,
+                session_device_id=device_id,
+            )
+
         future = self.sessions.connect(
             device_id,
             config,
+            persist_identity=persist_identity,
             expected_firmware=firmware,
             previous_identity=record.get("identity"),
+            auto_route=self.hardware and not record.get("primaryResourceExplicit") and not firmware,
             configure_acquisition=configure_acquisition,
             admission=admission,
         )
@@ -449,16 +497,8 @@ class ApplicationRuntime:
         def save_identity(completed):
             try:
                 identity = completed.result()
-                self.inventory.merge(
-                    DiscoveryCandidate(config, "configured"),
-                    "connected",
-                    identity,
-                    config.adapter,
-                    session_device_id=device_id,
-                )
-                from lab_control.application.record_on_connect import start_recording
-
-                start_recording(self, device_id, config.adapter)
+                if allow_auto_record:
+                    self._record_after_connect(device_id, config.adapter)
                 saved.set_result(identity)
             except Exception as exc:
                 try:
@@ -468,6 +508,39 @@ class ApplicationRuntime:
 
         future.add_done_callback(save_identity)
         return saved
+
+    def _record_after_connect(self, device_id: str, adapter: str, *, resumed: bool = False) -> None:
+        """Defer a first start awaiting verified inputs. Never replay a failed recording."""
+        from lab_control.application.record_on_connect import start_recording
+
+        if self.record_on_connect.get(device_id) != adapter:
+            return
+        with self.monitoring.lock:
+            revision = self.monitoring.stop_revision(device_id)
+            with self.sessions.lock:
+                session = self.sessions.sessions.get(device_id)
+                if not session or session.closing or session.config.adapter != adapter:
+                    return
+                if resumed:
+                    pending, session.pending_record_revision = session.pending_record_revision, None
+                    if session.last_error == _WAITING_FOR_INPUTS:
+                        session.last_error = ""
+                    if pending != revision or session.monitoring or session.recording:
+                        return
+                caps = session.capability_snapshot
+                waiting = bool(caps and caps.details.get("acquisition_waiting"))
+                if waiting or (
+                    session.state == "degraded"
+                    and session.connection_error_code in {"timeout", "disconnected"}
+                ):
+                    if waiting and session.state == "connected":
+                        session.last_error = _WAITING_FOR_INPUTS
+                    session.pending_record_revision = revision
+                    self.sessions.audit.try_record(
+                        "record_on_connect_deferred", device_id=device_id, error=session.last_error
+                    )
+                    return
+            start_recording(self, device_id, adapter)
 
     @staticmethod
     def _slot_name(name: str) -> str:
@@ -675,7 +748,9 @@ class ApplicationRuntime:
         ):
             if resource is not None:
                 uncertain = bool(
-                    getattr(self.sessions, "sessions", {}) or getattr(self.discovery, "unreleased_probes", {})
+                    getattr(self.sessions, "sessions", {})
+                    or getattr(self.discovery, "unreleased_probes", {})
+                    or getattr(self.discovery, "enumeration_active", lambda: False)()
                 )
                 if (
                     uncertain
@@ -691,6 +766,10 @@ class ApplicationRuntime:
                     except Exception as exc:
                         errors.append(exc)
                 try:
+                    if resource is self.process_lease and getattr(self, "hardware", False):
+                        from lab_control.application.recording_policy import release_policies
+
+                        release_policies(self)
                     resource.close()
                 except Exception as exc:
                     errors.append(exc)

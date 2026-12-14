@@ -294,6 +294,103 @@ def test_single_sided_limits():
     assert bounds_status(100, row) == "正常"
 
 
+def test_recording_locks_members_and_limits_for_every_view(workspace, qtbot):
+    win, _, page, meter, _ = workspace
+    hub = page.hub
+    spec = hub.catalog(meter)[1][("reading", "", "")]
+    row = spec.row(win.controller.records[meter], 101, {})
+    p = Preset("闭锁", (row,))
+    hub.save([p])
+    popup = page.open_window(p.id)
+    run = hub.start_recording(p.id)
+    try:
+        qtbot.waitUntil(lambda: run.count > 0)
+        for table in (page.table, popup.findChild(PresetTable)):
+            cell = table.model.index(0, 6)
+            assert not table.add.isEnabled() and not table.model.flags(cell) & Qt.ItemFlag.ItemIsEditable
+            assert not table.model.setData(cell, "20")
+            assert not table.model.save_rows((replace(row, channel=204),))
+            assert table.model.rows == run.preset.rows
+        qtbot.waitUntil(lambda: hub.status.get(row.id) == "正常")
+    finally:
+        run.stop()
+        run.thread.join(5)
+        popup.close()
+    assert page.table.model.setData(page.table.model.index(0, 6), "20")
+
+
+@pytest.mark.parametrize("code", ["unsupported", "acquisition_setup_blocked"])
+def test_failed_read_cannot_leave_stale_value_normal(workspace, qtbot, code):
+    win, rt, page, meter, _ = workspace
+    hub = page.hub
+    row = hub.catalog(meter)[1][("reading", "", "")].row(win.controller.records[meter], 101, {})
+    hub.save([Preset("状态", (row,))])
+    qtbot.waitUntil(lambda: hub.status.get(row.id) == "正常")
+
+    def fail(request):
+        raise DeviceError("fixture stopped", code)
+
+    rt.sessions.sessions[meter].adapter.acquire = fail
+    qtbot.waitUntil(lambda: not rt.monitoring.tasks[meter].running)
+    win.controller.poll()
+    assert "fixture stopped" in hub.status[row.id]
+    assert page.table.model.index(0, 3).data().startswith("上次 ")
+
+
+def test_close_stops_intake_without_waiting_for_slow_watch_csv(workspace, qtbot, monkeypatch):
+    import threading
+
+    from lab_control.application import watch_recording
+
+    win, _, page, meter, _ = workspace
+    hub = page.hub
+    row = hub.catalog(meter)[1][("reading", "", "")].row(win.controller.records[meter], 101, {})
+    preset = Preset("收尾", (row,))
+    hub.save([preset])
+    run = hub.start_recording(preset.id)
+    qtbot.waitUntil(lambda: run.count > 0)
+    release, entered = threading.Event(), threading.Event()
+    export = watch_recording.export_csv
+
+    def slow(*args):
+        entered.set()
+        assert release.wait(5)
+        return export(*args)
+
+    monkeypatch.setattr(watch_recording, "export_csv", slow)
+    try:
+        hub.close()
+        qtbot.waitUntil(entered.is_set)
+        assert not run.accepting and not run.done.is_set()
+    finally:
+        release.set()
+        hub.wait_closed()
+    assert run.done.is_set() and not run.error
+
+
+def test_overview_uses_one_snapshot_and_reports_direct_capture(workspace, qtbot, monkeypatch):
+    from unittest.mock import Mock
+
+    win, rt, _, meter, _ = workspace
+    dashboard = win.dashboard
+    request = AcquisitionRequest("scalar", (101, 204), confirmed=True)
+    job = rt.sessions.start_acquisition(meter, request, interval=0.1, count=100)
+    try:
+        qtbot.waitUntil(lambda: rt.sessions.sessions[meter].direct_recording.committed > 0)
+        win.controller.poll()
+        win.chrome.refresh()
+        snapshots = Mock(wraps=rt.monitoring.snapshots)
+        load = Mock(wraps=rt.repository.load_workspace)
+        monkeypatch.setattr(rt.monitoring, "snapshots", snapshots)
+        monkeypatch.setattr(rt.repository, "load_workspace", load)
+        dashboard.refresh()
+        assert snapshots.call_count == 1 and load.call_count == 0
+        assert "记录中" in win.chrome.status_tasks.text() and dashboard.cards[meter].state.text() == "记录中"
+    finally:
+        rt.sessions.stop_acquisition(meter)
+        job.result(12)
+
+
 def test_disconnect_reconnect_keeps_timestamp_and_preset_order(workspace, qtbot):
     win, rt, page, meter, _ = workspace
     hub = page.hub
@@ -698,6 +795,7 @@ def test_closing_watch_runtime_finalizes_active_csv_and_batch(workspace, qtbot):
     run = hub.start_recording(preset.id)
     qtbot.waitUntil(lambda: run.count > 0, timeout=8000)
     hub.close()
+    hub.wait_closed()
     assert run.done.is_set() and not run.error and not run.thread.is_alive()
     with closing(sqlite3.connect(run.path)) as db:
         assert db.execute("SELECT state FROM batch").fetchone() == ("complete",)

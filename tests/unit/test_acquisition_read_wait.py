@@ -89,7 +89,8 @@ def test_read_budget_is_worker_local_and_preserves_long_model_deadline():
     assert read_timeout(3) == 3 and observed == [3]
 
 
-def test_serial_timeout_is_set_before_send_and_never_between_frame_chunks():
+@pytest.mark.parametrize("fixed_deadline", [False, True], ids=["generic", "jw8105"])
+def test_serial_timeout_is_set_before_send_and_never_between_frame_chunks(fixed_deadline):
     from lab_control.instruments.devices.joinwit_jw8105.protocol import build_frame
     from lab_control.instruments.devices.joinwit_jw8105.transport import Jw8105SerialTransport
 
@@ -121,8 +122,16 @@ def test_serial_timeout_is_set_before_send_and_never_between_frame_chunks():
             result, self.pending = self.pending[:count], self.pending[count:]
             return result
 
-    transport = Jw8105SerialTransport("COM99", 3)
+    transport = Jw8105SerialTransport("COM99", 3) if fixed_deadline else SerialTransport("COM99", timeout=3)
     transport.handle = Handle()
+    query = build_frame(1, 0x0162)
     with acquisition_read_wait(transport=transport):
-        assert transport.query_frame(build_frame(1, 0x0162)) == response
-    assert history == [("timeout", 10), ("write", 3), ("read", 10), ("read", 10), ("timeout", 3)]
+        if fixed_deadline:
+            assert transport.query_frame(query) == response
+        else:
+            transport.write(query)
+            assert transport._read_exact(3) + transport._read_exact(len(response) - 3) == response
+    if fixed_deadline:
+        assert history == [("write", 3), ("read", 3), ("read", 3)]
+    else:
+        assert history == [("timeout", 10), ("write", 3), ("read", 10), ("read", 10), ("timeout", 3)]

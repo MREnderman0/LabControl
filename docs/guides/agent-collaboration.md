@@ -50,11 +50,15 @@ Codex 的工具审批独立于软件内的实验授权。默认导出保留客�
 建议让 Agent 执行以下流程，并明确本次实验的设备、范围与结束条件：
 
 1. `get_server_info` 获取当前有效的共享授权；`list_devices` 选定稳定资产 ID。
-2. `connect_device` 连接或复用会话。默认不进行改变采集格式的初始化；需要时显式请求 `configure_acquisition` 并具备相应授权。已存在的只读会话需明确断开后重新连接才能升级初始化权限。
+2. `connect_device` 连接或复用会话。默认跳过改变采集格式的初始化。需要时显式请求 `configure_acquisition` 并具备相应授权。已有只读会话需明确断开后重新连接才能升级初始化权限。连接仍遵循本机自动记录策略，先检查 `result.record_on_connect` 再决定是否开始新记录。
 3. `get_capabilities` 获取型号能力、通道、单位、范围、数据源及采集默认动作；`get_device_state` 获取缓存状态；`read_parameters` 读回需要的设置。型号声明需要确认的采集同样要求输出/触发权限，不能用 `initiate=false` 绕过。
-4. `preview_change` 生成五分钟有效的单项修改预览，然后 `apply_change` 执行。预览绑定会话和配置版本；GUI 或其他协作者改变配置后，返回 `configuration_conflict`，重新读取与规划。
-5. `acquire_once` 单次采集并保存，或 `start_monitoring` / `start_recording` 交由软件持续调度。`get_latest_measurement` 返回质量、真实时间、帧序号、配置版本、年龄和有限摘要；大数组保存在数据目录。
-6. `list_tasks` / `get_task_status` 跟踪实际结果。指定 `stop_task` 停止后等待二进制排空与 CSV 转换；`list_artifacts` / `get_artifact` 获取结果引用。
+4. `preview_change` 预览完整参数时只做校验。局部更新设置 `partial=true` 时，若能力的 `read_merge` 需要补齐字段，须具备 `read_parameters` 权限并等待仪器读回。预览不执行写入，五分钟内有效，绑定会话和配置版本。确认后调用 `apply_change`。发生 `configuration_conflict` 时重新读取并预览。
+5. `acquire_once` 单次采集并保存，或由 `start_monitoring`、`start_recording` 启动持续调度。提交任务后，将响应的 `data.id` 作为 `get_task_status` 的 `task_id`。单帧任务执行完成后仍须检查 `result.complete`、`result.overload_counts` 和 `result.available_channels`。过载通道没有有效数值。
+6. 轮询使用 `get_live_state` 一次获取本授权内的缓存设备状态和活动任务。只要任务列表时可传 `list_tasks(history_limit=0)`，近期历史用 `history_limit` 和 `history_offset` 分页。调用 `stop_task` 后等待收尾，通过 `list_artifacts` 和 `get_artifact` 获取文件引用。
+
+自动记录的 `state` 区分 `waiting_for_inputs`、`waiting_for_connection`、`preparing`、`recording`、`paused`、`failed` 和 `inactive`。等待输入时 `active=false`，输入恢复后可自动启动。此时通道尚未核实，只有具备整机权限的调用方可查看待启动 ID 并调用 `stop_task` 取消。本地为远程监测开启记录时，每次记录都有独立任务和产物，`parent_task_id` 指向监测任务。停止该记录任务后监测继续运行。
+
+任务库暂不可用时，已授权的活动任务仍可停止，终态留在当前进程内等待补录。待补录队列最多保存 256 条，重启前未能补写或发生溢出时须核对本机审计和设备状态。重试停止时沿用原请求号和任务 ID。
 
 对于数据源含 `duration` 的完整定时采集，使用 `start_recording` 并授予记录及所需输出/触发权限。服务调用型号的有限采集入口，等待硬件、二进制记录和 CSV 收尾，核实完整结束帧后发布 `recording_id` 和 `result.complete=true`。停止或缺失结束帧时报告取消或失败。客户端用完成记录调用 `start_experiment`。相噪偏频处理支持此类多帧记录，取最后一份完整结束帧中的相噪曲线。采集请求仅使用接口声明的字段，`confirmed` 由服务端根据授权设置。
 

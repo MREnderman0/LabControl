@@ -67,6 +67,10 @@ def profile() -> Profile:
 
 
 class E36313aAdapter(ScpiAdapter):
+    # This instrument advertises multiple instN addresses for the same supply.
+    # Only prior SCPI verification plus a fresh LXI identity can coalesce them.
+    equivalent_vxi_instances = True
+
     def preflight(self, command, parameters):
         # In these modes an apparently single-channel write can affect another output.
         if command.channel in (2, 3):

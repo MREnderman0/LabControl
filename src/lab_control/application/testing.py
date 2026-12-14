@@ -3,7 +3,30 @@
 from typing import Any
 
 from lab_control.application.runtime import ApplicationRuntime
-from lab_control.domain.instruments import AcquisitionRequest, ValidationError, utc_now
+from lab_control.domain.instruments import AcquisitionRequest, DeviceError, ValidationError, utc_now
+from lab_control.instruments.registry import DEVICE_DEFINITIONS
+
+
+def connect_test_target(app, device_id, config, *, capture=None, write=False):
+    """Only an explicit capture may prepare the model's acquisition mode."""
+    definition = DEVICE_DEFINITIONS.get(config.adapter)
+    readonly = capture is None and not write
+    if capture is not None:
+        capture.validate()
+        if (
+            app.hardware
+            and definition
+            and definition.acquisition_requires_confirmation
+            and not capture.confirmed
+        ):
+            raise DeviceError("此型号采集前需要 --confirm", "confirmation_required")
+    if readonly and definition and definition.discovery_enumeration_only:
+        raise DeviceError("此型号识别前必须切换远程控制，无法纯只读连接", "readonly_unavailable")
+    # A preview/check must neither auto-record nor send a panel-release command.
+    opened = app.connect(device_id, configure_acquisition=capture is not None, allow_auto_record=False)
+    with app.sessions.lock:
+        app.sessions.sessions[device_id].cleanup_only = readonly
+    return opened.result()
 
 
 def scan_stress(
@@ -29,7 +52,9 @@ def scan_stress(
         device_id = app.add(config)
         ids[config.resource] = device_id
         try:
-            identity = app.connect(device_id).result()
+            identity = connect_test_target(
+                app, device_id, config, capture=request if config.resource == capture_resource else None
+            )
             report["connections"][config.resource] = {"identity": identity, "state": "connected"}
         except Exception as exc:
             report["connections"][config.resource] = {"state": "failed", "error": str(exc)}

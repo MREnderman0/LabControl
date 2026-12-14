@@ -76,8 +76,8 @@ def test_restore_reports_auto_derived_difference_separately_from_mode():
 def test_recovery_connection_failure_is_not_retried(tmp_path):
     calls = []
 
-    def connect(key, *, configure_acquisition):
-        assert not configure_acquisition
+    def connect(key, *, configure_acquisition, allow_auto_record):
+        assert not configure_acquisition and not allow_auto_record
         calls.append(key)
         raise DeviceError("identity differs", "identity_conflict")
 

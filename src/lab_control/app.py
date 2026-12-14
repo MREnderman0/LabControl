@@ -76,6 +76,7 @@ def main() -> int:
     try:
         configurations = load_startup_config(args.config)
         runtime = ApplicationRuntime(configurations)
+        runtime.startup_config_path = args.config.resolve() if args.config else None
     except Exception as exc:
         QMessageBox.critical(None, "启动失败", str(exc))
         return 2

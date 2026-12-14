@@ -9,17 +9,7 @@ from lab_control.application.runtime import ApplicationRuntime
 from lab_control.domain.instruments import DeviceError
 from lab_control.ui.pages import component_preparation as ui
 
-COMMON = {
-    "msvc-runtime",
-    "rs-visa",
-    "ni-4882",
-    "keysight-iolibs",
-    "ftdi-vcp",
-    "keithley-usb",
-    "wch-ch34x",
-    "silabs-cp210x",
-    "tftpd64",
-}
+COMMON = {"msvc-runtime", "rs-visa"}
 
 
 def runtime(root):
@@ -144,7 +134,8 @@ def test_inventory_only_recommends_models_without_implicit_download(qtbot, tmp_p
     panel = ui.ComponentPreparationPanel(rt, preparer=lambda *a, **k: pytest.fail("download"))
     qtbot.addWidget(panel)
     try:
-        assert set(panel.selected()) == COMMON
+        expected = {"msvc-runtime"} if stock else COMMON
+        assert set(panel.selected()) == expected
         for key in ("ni-daqmx", "pico-sdk", "thorlabs-opm"):
             assert ("推荐" in panel.rows[key].text(2)) == stock
         from lab_control.instruments.registry import DEVICE_DEFINITIONS
@@ -161,7 +152,7 @@ def test_inventory_only_recommends_models_without_implicit_download(qtbot, tmp_p
         panel.device_choice.setCurrentIndex(
             titles.index(DEVICE_DEFINITIONS["pico.6404e"].documentation.title)
         )
-        assert set(panel.selected()) == COMMON | {"pico-sdk"}
+        assert set(panel.selected()) == expected | {"pico-sdk"}
         assert not panel.busy()
     finally:
         panel.shutdown()

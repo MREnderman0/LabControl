@@ -233,14 +233,15 @@ def test_restored_serial_config_merges_unknown_alias_once_without_retries(store,
     com = DiscoveryCandidate(ConnectionConfig("COM7", transport="serial"), "serial")
     visa = DiscoveryCandidate(ConnectionConfig("ASRL7::INSTR"), "visa")
     original = inventory.merge(com, "previous", reason="metadata_only")["id"]
-    config = ConnectionConfig("ASRL7::INSTR", "gwinstek.gpd4303s", expected_serial="TEST")
+    # Use a model whose identity handshake does not switch panel modes.
+    config = ConnectionConfig("ASRL7::INSTR", "itech.it6322", expected_serial="TEST")
     calls = []
 
     def probe(candidate):
         calls.append(candidate.config)
         if failure:
             raise DeviceError("Fixture failed identification", failure)
-        return DeviceIdentity("GW INSTEK", "GPD-4303S", "TEST", "V2.12"), config.adapter
+        return DeviceIdentity("ITECH", "IT6322", "TEST", "V2.12"), config.adapter
 
     report = scan([Provider(com, visa), ConfiguredDiscoveryProvider((config,))], probe)
     assert calls == [config]
@@ -252,7 +253,7 @@ def test_restored_serial_config_merges_unknown_alias_once_without_retries(store,
         assert not record["identity"]
         assert report["items"][0]["errorCode"] == failure
     else:
-        assert record["identity"]["model"] == "GPD-4303S"
+        assert record["identity"]["model"] == "IT6322"
         assert record["discoveryState"] == "identified"
 
 

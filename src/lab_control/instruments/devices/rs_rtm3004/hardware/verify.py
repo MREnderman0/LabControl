@@ -420,7 +420,9 @@ def verify(config, folder, *, phase="readonly", duration=30, restore_from=None):
         app.sessions.factory = factory
         device = app.add(config)
         report["device_id"] = device
-        report["identity"] = jsonable(app.connect(device, configure_acquisition=False).result(60))
+        report["identity"] = jsonable(
+            app.connect(device, configure_acquisition=False, allow_auto_record=False).result(60)
+        )
         report["stages"].update(identity="passed", compatibility_connection="passed")
         session = app.sessions.sessions[device]
         adapter = session.adapter
@@ -473,7 +475,9 @@ def verify(config, folder, *, phase="readonly", duration=30, restore_from=None):
         exercise = None  # Restoration completed, no implicit retry in finally.
         report["active_stage"] = "reconnection"
         app.sessions.disconnect(device)
-        report["reconnected_identity"] = jsonable(app.connect(device, configure_acquisition=False).result(60))
+        report["reconnected_identity"] = jsonable(
+            app.connect(device, configure_acquisition=False, allow_auto_record=False).result(60)
+        )
         session = app.sessions.sessions[device]
         observed = session.worker.submit(snapshot, session.adapter).result(60)
         report["reconnected_snapshot"] = observed

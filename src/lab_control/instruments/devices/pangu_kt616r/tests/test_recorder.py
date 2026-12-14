@@ -36,6 +36,20 @@ def test_static_dialog_and_scan_metadata():
     assert (tcp.host, tcp.port) == ("192.0.2.15", 502)
 
 
+def test_empty_banks_wait_for_real_channels_without_overriding_an_explicit_plan():
+    banks = Banks([-32640] * 16)
+    dev = RecorderAdapter(CONFIG, banks)
+    dev.identify()
+    assert dev.capability_details["acquisition_channels"] == []
+    assert dev.capability_details["acquisition_waiting"]
+    banks.blocks[0] = struct.pack(">16h", 3, *([-32640] * 15))
+    dev.identify()
+    assert dev.capability_details["acquisition_channels"] == [1]
+    fixed = RecorderAdapter(replace(CONFIG, options=("channels=1,2",)), banks)
+    fixed.identify()
+    assert fixed.capability_details["acquisition_channels"] == [1, 2]
+
+
 def test_raw_batch_preserves_sign_order_and_refuses_empty_input():
     banks = Banks([0, -32640, -12, *range(13)])
     dev = RecorderAdapter(CONFIG, banks)

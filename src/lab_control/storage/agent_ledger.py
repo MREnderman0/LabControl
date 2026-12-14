@@ -10,6 +10,10 @@ from typing import Any
 from lab_control.domain.instruments import DeviceError, jsonable
 
 
+class MissingTaskError(LookupError):
+    """Updating a missing row does not constitute a durable journal entry."""
+
+
 class AgentLedger:
     def __init__(self, repository) -> None:
         self.repository = repository
@@ -61,6 +65,16 @@ class AgentLedger:
             raise DeviceError("request_id 已用于不同请求", "request_conflict")
         return task
 
+    def find_stop(self, client: str, request: str, grant: str, target: str) -> dict | None:
+        """Recover the original device even if the GUI monitor has been replaced."""
+        with self.repository.lock:
+            row = self.repository.db.execute(
+                "SELECT document FROM agent_tasks WHERE client=? AND request=?", (client, request)
+            ).fetchone()
+            device = json.loads(row[0])["device_id"] if row else ""
+            fingerprint = self.fingerprint([grant, device, "stop", {"task_id": target}])
+            return self.find_request(client, request, fingerprint)
+
     def alias(self, client: str, request: str, fingerprint: str, task_id: str) -> None:
         with self.repository.lock, self.repository.db:
             self.repository.db.execute(
@@ -82,10 +96,12 @@ class AgentLedger:
 
     def update(self, task: dict) -> None:
         with self.repository.lock, self.repository.db:
-            self.repository.db.execute(
+            cursor = self.repository.db.execute(
                 "UPDATE agent_tasks SET document=? WHERE id=?",
                 (json.dumps(jsonable(task), ensure_ascii=False, allow_nan=False), task["id"]),
             )
+            if cursor.rowcount != 1:
+                raise MissingTaskError(task["id"])
 
     def get(self, task_id: str) -> dict:
         with self.repository.lock:
@@ -96,14 +112,22 @@ class AgentLedger:
             raise DeviceError("任务不存在", "task_not_found")
         return json.loads(row[0])
 
-    def tasks(self, *, active_only: bool = False) -> list[dict]:
+    def tasks(
+        self, *, active_only: bool = False, history_only: bool = False, limit: int = 200, offset: int = 0
+    ) -> list[dict]:
         with self.repository.lock:
             # The restart pass must see all active rows, including older requests.
             query = "SELECT document FROM agent_tasks"
-            if active_only:
-                query += " WHERE json_extract(document, '$.state') IN (SELECT value FROM json_each(?))"
-            query += " ORDER BY rowid DESC" if active_only else " ORDER BY rowid DESC LIMIT 200"
-            params = (json.dumps(sorted(ACTIVE)),) if active_only else ()
+            if active_only or history_only:
+                operator = "NOT IN" if history_only else "IN"
+                query += (
+                    f" WHERE json_extract(document, '$.state') {operator} (SELECT value FROM json_each(?))"
+                )
+            query += " ORDER BY rowid DESC"
+            params: tuple[Any, ...] = (json.dumps(sorted(ACTIVE)),) if active_only or history_only else ()
+            if not active_only:
+                query += " LIMIT ? OFFSET ?"
+                params += (limit, offset)
             rows = self.repository.db.execute(query, params).fetchall()
         return [json.loads(row[0]) for row in rows]
 
