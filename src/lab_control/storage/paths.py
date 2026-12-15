@@ -77,6 +77,7 @@ class SaveContext:
     channel_names: dict[str, str] = field(default_factory=dict, hash=False)
     resource: str = ""
     export_parent: Path | None = None
+    require_existing_root: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "root", self.root.absolute())
@@ -126,7 +127,19 @@ class SaveContext:
     def prepare(self) -> Path:
         """Reserve a new leaf exclusively. Existing data is never overwritten."""
         folder = self.folder
-        folder.mkdir(parents=True, exist_ok=False)
+        if self.require_existing_root and self.export_parent is None:
+            # A disconnected custom mount must not be silently recreated on another drive.
+            # Reserve below the captured root, without filesystem work at context creation.
+            parent = self.root
+            try:
+                for part in folder.relative_to(parent).parts[:-1]:
+                    parent = parent / part
+                    parent.mkdir(exist_ok=True)
+                folder.mkdir()
+            except (FileNotFoundError, NotADirectoryError, PermissionError) as exc:
+                raise OSError(f"采集保存位置不可用，请恢复目录或在系统设置中更换位置：{self.root}") from exc
+        else:
+            folder.mkdir(parents=True, exist_ok=False)
         self.raw_folder.mkdir(exist_ok=True)
         metadata = {
             "version": 1,

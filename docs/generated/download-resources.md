@@ -240,7 +240,7 @@ Native Qt/SDK runtime dependencies
 
 公共组件（按实际接口推荐，可手动调整）。
 
-1. [官方直连 — vc_redist.x64.exe](https://aka.ms/vc14/vc_redist.x64.exe)
+1. [官方直连 — vc_redist.x64.exe](https://download.visualstudio.microsoft.com/download/pr/ebdab8e5-1d7b-4d9f-a11b-cbb1720c3b12/843068991DAAA1F73AD9F6239BCE4D0F6A07A51F18C37EA2A867E9BECA71295C/VC_redist.x64.exe)
 
 [来源说明](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 

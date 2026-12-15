@@ -76,7 +76,7 @@ def dependency_diagnostics(
     configs: tuple[ConnectionConfig, ...], *, sdk_kinds: tuple[str, ...] | None = None
 ) -> dict[str, Any]:
     packages = {}
-    for name in ("PySide6", "PyVISA", "pyserial", "numpy", "pyqtgraph"):
+    for name in () if sdk_kinds is not None else ("PySide6", "PyVISA", "pyserial", "numpy", "pyqtgraph"):
         try:
             packages[name] = {"state": "installed", "version": importlib.metadata.version(name)}
         except importlib.metadata.PackageNotFoundError:
@@ -85,8 +85,17 @@ def dependency_diagnostics(
     for kind, (_, symbols) in SDK_LIBRARIES.items():
         if sdk_kinds is not None and kind not in sdk_kinds:
             continue
-        paths = {c.sdk_path for c in configs if c.transport == kind and c.sdk_path}
-        paths.update(str(path) for path in sdk_candidates(kind))
+        routes = [config for config in configs if config.transport == kind]
+        automatic = not routes or any(not config.sdk_path for config in routes)
+        default = find_sdk(kind) if automatic else ""
+        explicit = {c.sdk_path for c in routes if c.sdk_path}
+        paths = explicit.copy()
+        if default:
+            paths.add(default)
+        elif automatic:
+            # Keep diagnostics for wrong-bitness or corrupt default candidates,
+            # without allowing a sibling's explicit path to become the default.
+            paths.update(str(path) for path in sdk_candidates(kind))
         checks = []
         for value in sorted(paths):
             check: dict[str, Any] = {"path": value, "state": "missing", "hardware_accepted": False}
@@ -106,13 +115,29 @@ def dependency_diagnostics(
                 if library:
                     library.close()
             checks.append(check)
+        by_path = {entry["path"]: entry for entry in checks}
+        route_results = []
+        for config in routes or (None,):
+            path = (config.sdk_path if config else "") or default
+            if path:
+                entry = by_path[path]
+            else:
+                entry = next(
+                    (e for e in checks if e["path"] not in explicit),
+                    {"state": "missing", "error": "未找到自动查找的 x64 DLL"},
+                )
+            route_results.append(
+                {
+                    "resource": config.resource if config else "",
+                    "automatic": not (config and config.sdk_path),
+                    **entry,
+                }
+            )
+        states = {r["state"] for r in route_results}
         libraries[kind] = {
-            "state": "loadable"
-            if any(c["state"] == "loadable" for c in checks)
-            else "error"
-            if any(c["state"] == "error" for c in checks)
-            else "missing",
+            "state": "error" if "error" in states else "missing" if "missing" in states else "loadable",
             "libraries": checks,
+            "routes": route_results,
         }
     return {
         "packages": packages,

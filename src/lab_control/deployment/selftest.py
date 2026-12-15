@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.metadata
-import json
 import os
 import sys
 import tempfile
@@ -12,7 +11,16 @@ from pathlib import Path
 
 
 def run(destination: Path) -> int:
-    from lab_control.deployment.environment import export_report
+    from lab_control.deployment.preflight import check_core, export_report, failure_report, project_metadata
+
+    failures = check_core()
+    project = project_metadata()
+    project["id"] = project.pop("key")
+    if project["state"] != "ok":
+        failures.append(project)
+    if failures:
+        export_report(failure_report(failures), destination)
+        return 1
 
     result = {
         "schema_version": 1,
@@ -32,24 +40,18 @@ def run(destination: Path) -> int:
         from lab_control.deployment.catalog import load_manifest
         from lab_control.instruments.devices.catalog import load_definitions
 
-        result["packages"] = {
-            name: importlib.metadata.version(name) for name in load_manifest()["python_roots"]
-        }
         manifest = load_manifest()
-        for module in {**manifest["python_roots"], **manifest.get("python_transitive_roots", {})}.values():
+        imports = {**manifest["python_roots"], **manifest.get("python_transitive_roots", {})}
+        result["packages"] = {name: importlib.metadata.version(name) for name in imports}
+        for module in imports.values():
             importlib.import_module(module)
         result["runtime_imports"] = True
         result["models"] = list(load_definitions())
         from lab_control.domain.instruments import DeviceIdentity, Measurement, MeasurementBatch
         from lab_control.storage.recording import Recording, read_frames
 
-        installed_version = importlib.metadata.version("labcontrol")
-        assert installed_version, "Installed LabControl metadata has no version"
-        if getattr(sys, "frozen", False):
-            release_file = Path(__file__).with_name("release-manifest.json")
-            assert (
-                installed_version == json.loads(release_file.read_text(encoding="utf-8"))["software_version"]
-            )
+        installed_version = project["version"]
+        result["project_metadata"] = project
         result["software_version"] = installed_version
         destination = destination.resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)

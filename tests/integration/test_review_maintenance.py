@@ -176,7 +176,9 @@ def test_package_and_signed_binding_versions(monkeypatch, key, version):
     c = next(item for item in load_manifest()["components"] if item["id"] == key)
     monkeypatch.setattr(windows, "driver_packages", lambda infs: {infs[0]: [version]})
     driver = dict(DeviceID=c["detection"]["hardware_ids"][0], DriverVersion=version, IsSigned=True)
-    assert windows.inspect_serial(c, {"drivers": []})[0] == "ok"
+    state, reason = windows.inspect_serial(c, {"drivers": []})
+    assert state == "unknown" and "驱动包已入库，尚未确认绑定" in reason
+    assert version in reason
     assert windows.inspect_serial(c, {"drivers": [driver]})[0] == "ok"
     assert windows.inspect_serial(c, {"drivers": [dict(driver, IsSigned=False)]})[0] == "unknown"
 

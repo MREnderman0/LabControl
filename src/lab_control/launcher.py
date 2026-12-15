@@ -41,6 +41,12 @@ def main() -> int:
         from lab_control.cli.main import main as cli_main
 
         return cli_main(args[1:])
-    from lab_control.app import main as gui_main
+    try:
+        from lab_control.app import main as gui_main
 
-    return gui_main()
+        return gui_main()
+    except ImportError as exc:
+        # Normal startup pays no extra imports. The frozen GUI may have no console or Qt.
+        from lab_control.deployment.preflight import startup_failure
+
+        return startup_failure(exc)

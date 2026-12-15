@@ -20,6 +20,13 @@ from .profile import (
     profile,
 )
 
+
+def resolve_server(explicit: str) -> Path:
+    from .server import find_server
+
+    return find_server(explicit)
+
+
 DEFINITION = DeviceDefinition(
     profile(),
     Microchip53100AAdapter,
@@ -32,6 +39,10 @@ DEFINITION = DeviceDefinition(
     Path(__file__).parent,
     offline_processing=ProcessingProfile("frames"),
     deployment_components=("tserve",),
+    component_required=lambda config, key: (
+        key != "tserve" or bool(config.usb_instance_id) or not config.identity_confirmed
+    ),
+    component_executable=resolve_server,
     factory=create,
     capability_schema=capability_schema,
     discovery_factory=UsbDiscoveryProvider,

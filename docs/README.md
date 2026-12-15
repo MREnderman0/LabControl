@@ -5,6 +5,7 @@
 ## 使用软件
 
 - [安装与启动](../README.md)
+- [环境检查与组件准备](guides/control-and-monitoring.md#环境检查与组件准备)、[启动失败时的基础诊断](development/desktop-deployment.md#启动失败时的基础诊断)
 - [控制与监测](guides/control-and-monitoring.md)、[输入范围规则](guides/input-ranges.md)
 - [自定义监视列表](guides/control-and-monitoring.md#自定义监视列表)：预设、独立窗口、阈值和共享采集
 - [历史采集与数据处理](guides/data-processing.md)：单设备/批量历史、完整曲线、逐帧时间线及论文插图

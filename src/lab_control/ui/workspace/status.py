@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QLabel
 class Notice:
     text: str
     component: str = ""
+    optional: bool = False
 
 
 VISA_MISSING = Notice("缺少 VISA 驱动，部分仪器无法扫描", "rs-visa")
@@ -119,7 +120,7 @@ def explain(detail: str, code: str = "", provider: str = "") -> Notice:
     return Notice("操作失败，请查看详细信息")
 
 
-def scan_notices(report: dict) -> tuple[list[Notice], str]:
+def scan_notices(report: dict, *, routes: set[str] | None = None) -> tuple[list[Notice], str]:
     problems, details = [], []
     responding = {
         item["device_id"]
@@ -129,7 +130,15 @@ def scan_notices(report: dict) -> tuple[list[Notice], str]:
     for name, data in sorted(report.get("providers", {}).items()):
         if data["state"] == "error":
             raw = str(data.get("error") or "")
-            problems.append(explain(raw, data.get("errorCode", ""), name))
+            notice = explain(raw, data.get("errorCode", ""), name)
+            if (
+                routes is not None
+                and name.startswith("sdk:")
+                and data.get("errorCode") == "driver_missing"
+                and name.split(":")[1] not in routes
+            ):
+                notice = Notice(notice.text, optional=True)
+            problems.append(notice)
             details.append(f"{name} · {raw}")
     for item in report.get("items", ()):
         if raw := item.get("error"):
@@ -140,7 +149,7 @@ def scan_notices(report: dict) -> tuple[list[Notice], str]:
                 problems.append(explain(raw, code, "设备"))
             details.append(f"{item.get('resource', '')} · {raw}")
     unique = list(dict.fromkeys(problems))
-    unique.sort(key=lambda notice: not bool(notice.component))
+    unique.sort(key=lambda notice: (notice.optional, not bool(notice.component)))
     return unique, "\n".join(details)
 
 
@@ -153,18 +162,27 @@ class StatusMessage(QLabel):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setToolTip("")
         self.setProperty("kind", "")
+        self.notices: list[Notice] = []
+        self.identified: int | None = None
+        self.raw_detail = ""
         super().setText(text)
         self.style().unpolish(self)
         self.style().polish(self)
 
-    def present(self, notices: list[Notice], detail: str) -> None:
+    def present(self, notices: list[Notice], detail: str, *, identified: int | None = None) -> None:
         first = notices[0]
-        text = first.text + (f"（另有 {len(notices) - 1} 项提示）" if len(notices) > 1 else "")
+        if first.optional:
+            text = f"已识别 {identified or 0} 台 · 其他设备支持 {len(notices)} 项"
+        else:
+            text = first.text
         self.setText(text)
-        self.setProperty("kind", "err")
+        self.notices = list(notices)
+        self.identified = identified
+        self.raw_detail = detail
+        self.setProperty("kind", "" if first.optional else "err")
         self.style().unpolish(self)
         self.style().polish(self)
-        if first.component:
+        if first.component or identified is not None:
             self.setTextFormat(Qt.TextFormat.RichText)
             self.setTextInteractionFlags(
                 Qt.TextInteractionFlag.LinksAccessibleByMouse
@@ -172,10 +190,19 @@ class StatusMessage(QLabel):
             )
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             color = self.palette().color(QPalette.ColorRole.WindowText).name()
-            super().setText(f'<a style="color:{color}" href="{escape(first.component)}">{escape(text)}</a>')
+
+            def link(target, caption):
+                return f'<a style="color:{color}" href="{escape(target)}">{escape(caption)}</a>'
+
+            rich = link(first.component or "scan-notices", text)
+            if len(notices) > 1 and not first.optional:
+                rich += link("scan-notices", f"（另有 {len(notices) - 1} 项提示）")
+            super().setText(rich)
         lines = [n.text for n in notices]
         if first.component:
             lines.append("点击进入环境与修复，准备对应组件")
+        if identified is not None and (len(notices) > 1 or not first.component):
+            lines.append("点击提示可查看全部扫描结果")
         if detail and detail != first.text:
             lines.extend(("技术详情", detail))
         self.setToolTip("<p>" + "<br>".join(escape(line).replace("\n", "<br>") for line in lines) + "</p>")

@@ -531,7 +531,7 @@
         "kind": "serial_driver",
         "hardware_ids": [
           "VID_067B&PID_2303",
-          "VID_067B&PID_23"
+          "VID_067B&PID_23A3"
         ],
         "infs": [
           "ser2pl.inf",
@@ -539,7 +539,12 @@
           "ser2pl_1.inf",
           "ser2pl_2.inf"
         ],
-        "driver_versions": ["5.2.12.0", "3.9.7.0"]
+        "driver_versions": ["5.2.12.0", "3.9.7.0"],
+        "bound_driver_versions": {
+          "VID_067B&PID_2303": ["5.2.12.0", "3.9.7.0", "3.8.31.0"],
+          "VID_067B&PID_23A3": ["5.2.12.0"]
+        },
+        "binding_evidence": "已观察到已签名的 23A3 驱动 5.2.12.0 与 2303 维护驱动 3.8.31.0。仅用于核对当前端口，维护驱动不作通用安装推荐，仪器身份需另行核实。"
       },
       "installation": {
         "state": "pending",
@@ -1172,7 +1177,7 @@
         "Windows 11 x64"
       ],
       "source_page": "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist",
-      "url": "https://aka.ms/vc14/vc_redist.x64.exe",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/ebdab8e5-1d7b-4d9f-a11b-cbb1720c3b12/843068991DAAA1F73AD9F6239BCE4D0F6A07A51F18C37EA2A867E9BECA71295C/VC_redist.x64.exe",
       "filename": "vc_redist.x64.exe",
       "sha256": "843068991daaa1f73ad9f6239bce4d0f6a07a51f18c37ea2a867e9beca71295c",
       "signature": {
@@ -1220,7 +1225,7 @@
       "dependencies": [],
       "download_sources": [
         {
-          "url": "https://aka.ms/vc14/vc_redist.x64.exe",
+          "url": "https://download.visualstudio.microsoft.com/download/pr/ebdab8e5-1d7b-4d9f-a11b-cbb1720c3b12/843068991DAAA1F73AD9F6239BCE4D0F6A07A51F18C37EA2A867E9BECA71295C/VC_redist.x64.exe",
           "kind": "official-direct"
         }
       ],

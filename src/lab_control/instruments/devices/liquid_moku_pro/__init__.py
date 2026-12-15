@@ -53,4 +53,6 @@ DEFINITION = DeviceDefinition(
     watch_only_profiles=(WAVEFORM_MEAN_VPP_WATCH_PROFILE,),
     offline_processing=ProcessingProfile("frames"),
     deployment_components=("liquid-moku-desktop",),
+    # Daily REST / mDNS access does not require the optional desktop application.
+    component_required=lambda config, key: key != "liquid-moku-desktop",
 )

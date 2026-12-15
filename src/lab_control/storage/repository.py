@@ -213,14 +213,16 @@ class Repository:
                 channel_names = {
                     str(ch): channel_names[str(ch)] for ch in channels if str(ch) in channel_names
                 }
+            destination = batch.root if batch else self.data_root
             return SaveContext(
-                batch.root if batch else self.data_root,
+                destination,
                 mode,
                 kind,
                 device_id,
                 identity,
                 adapter_id,
                 batch=batch,
+                require_existing_root=destination != (self.root / "data").absolute(),
                 slot=slot,
                 channel_names=channel_names,
                 resource=resource,

@@ -31,6 +31,7 @@ from lab_control.ui.kit import (
     NavButton,
     SearchBox,
     SubNavButton,
+    button,
 )
 from lab_control.ui.kit.base import plain_tooltip
 from lab_control.ui.kit.numeric import number_text
@@ -328,6 +329,11 @@ class WorkspaceChrome:
         self.status_storage = ElideLabel()
         self.status_storage.setObjectName("appStatusText")
         row.addWidget(self.status_storage, 2)
+        self.environment_status = button("", "link", size="sm")
+        self.environment_status.setToolTip("查看影响本机的环境问题")
+        self.environment_status.clicked.connect(window._actions._show_environment)
+        self.environment_status.hide()
+        row.addWidget(self.environment_status)
         window.message.setParent(bar)
         window.message.setObjectName("commandStatusBar")
         window.message.setWordWrap(False)

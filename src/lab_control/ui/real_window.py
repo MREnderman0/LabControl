@@ -369,10 +369,61 @@ class RealWindow(QMainWindow):
 
         self.environment_panel = EnvironmentRepairPanel(self.runtime, settings_body)
         section("environment", self.environment_panel)
+        self.environment_panel.storage_requested.connect(self._focus_storage)
+        self.storage_panel.completed.connect(self.environment_panel.storage_changed)
+        self.environment_panel.report_changed.connect(self._environment_checked)
+        self.environment_panel.all_button.toggled.connect(self._reveal_environment_table)
         settings.addStretch(1)
         self.stack.addWidget(self.settings_page)
         self.setCentralWidget(root)
         self.navigate("首页", "", "")
+
+    def _focus_storage(self):
+        self.settings_page.ensureWidgetVisible(self.storage_panel, 0, 0)
+        self.storage_panel.directory.setFocus()
+        self.storage_panel.directory.selectAll()
+
+    def _reveal_environment_table(self, opened):
+        if opened:
+            QTimer.singleShot(
+                0,
+                self,
+                lambda: self.settings_page.ensureWidgetVisible(self.environment_panel.inspection, 0, 5),
+            )
+
+    def _environment_checked(self, report):
+        page = self.settings_page
+        requested = getattr(self, "_follow_diagnosis", False)
+        visible = not self.environment_panel.check_button.visibleRegion().isEmpty()
+        if (
+            page.isVisible()
+            and (requested or (report.get("scope") != "quick" and visible))
+            and not self.environment_panel.all_button.isChecked()
+        ):
+            # Layout requests can arrive after a fast result, especially at high DPI.
+            QTimer.singleShot(0, self, self._actions.focus_environment)
+            QTimer.singleShot(45, self, self._actions.focus_environment)
+        self._follow_diagnosis = False
+        from lab_control.ui.pages.environment_summary import attention
+
+        items = report.get("items", [])
+        problems = attention(items)
+        indicator = self.chrome.environment_status
+        incomplete = report.get("state") in {"cancelled", "error"}
+        indicator.setText("环境检查未完成" if incomplete else f"环境待办 {len(problems)}")
+        indicator.setVisible(bool(problems) or incomplete)
+        notices = getattr(self.message, "notices", [])
+        if notices and report.get("last_scope", report.get("scope")) == "selected":
+            fixed = {
+                item["id"]
+                for item in items
+                if item["state"] == "ok" and item["id"] in report.get("selected_components", [])
+            }
+            remaining = [n for n in notices if n.component not in fixed]
+            if remaining and len(remaining) < len(notices):
+                self.message.present(remaining, self.message.raw_detail, identified=self.message.identified)
+            elif not remaining:
+                self.message.setText("组件已复查，请重新扫描以确认设备状态")
 
     def open_updates(self) -> None:
         from lab_control.ui.pages.software_update import open_update_dialog

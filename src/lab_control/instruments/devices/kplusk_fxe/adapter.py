@@ -102,11 +102,31 @@ def runtime_directories() -> tuple[Path, ...]:
     return tuple(dict.fromkeys(candidates))
 
 
+_RUNTIME_FILES = ("kklib.py", "KK_Library_64.dll", "KK_FX80E.dll")
+_RESTART = "当前进程已加载其他版本的 K+K 运行库，请退出并重新启动 LabControl 后复查。"
+_loaded_runtime: tuple[object, tuple] | None = None
+
+
+def _runtime_stamp(directory: Path) -> tuple:
+    # Detect both in-place edits and atomic replacement, without reloading a live vendor library.
+    files = ((directory / name).stat() for name in _RUNTIME_FILES)
+    return directory.resolve(), tuple((s.st_ino, s.st_size, s.st_mtime_ns) for s in files)
+
+
+def _requires_restart(directory: Path) -> bool:
+    module = sys.modules.get("kklib")
+    if module is None:
+        return False
+    return (
+        _loaded_runtime is None
+        or _loaded_runtime[0] is not module
+        or _loaded_runtime[1] != _runtime_stamp(directory)
+    )
+
+
 def _runtime_candidates() -> tuple[Path, ...]:
     return tuple(
-        path
-        for path in runtime_directories()
-        if all((path / member).is_file() for member in ("kklib.py", "KK_Library_64.dll", "KK_FX80E.dll"))
+        path for path in runtime_directories() if all((path / member).is_file() for member in _RUNTIME_FILES)
     )
 
 
@@ -128,8 +148,11 @@ def inspect_component(component: dict) -> tuple[str, str]:
                     check_file(directory / name, expected[name])
             except (OSError, ValueError) as exc:
                 return "unknown", f"{directory}：{exc}"
-            if "kklib.py" in files and not _runtime_candidates():
-                return "unknown", f"{directory}/kklib.py 已校验，同目录缺少配套 DLL"
+            if "kklib.py" in files:
+                if not _runtime_candidates():
+                    return "unknown", f"{directory}/kklib.py 已校验，同目录缺少配套 DLL"
+                if _requires_restart(directory):
+                    return "unknown", _RESTART
             return "ok", str(directory) + "：" + "、".join(files) + " 哈希已核验"
     seen = [
         f"{directory} 缺少 " + "、".join(n for n in files if not (directory / n).is_file())
@@ -141,6 +164,7 @@ def inspect_component(component: dict) -> tuple[str, str]:
 @contextlib.contextmanager
 def _official_module():
     """Import the shipped wrapper and make its adjacent DLLs discoverable."""
+    global _loaded_runtime
     candidates = _runtime_candidates()
     if not candidates:
         raise DeviceError(
@@ -148,6 +172,9 @@ def _official_module():
             "driver_missing",
         )
     runtime = candidates[0]
+    if _requires_restart(runtime):
+        raise DeviceError(_RESTART, "sdk_version")
+    stamp = _runtime_stamp(runtime)
     added = None
     if hasattr(os, "add_dll_directory"):
         try:
@@ -157,6 +184,7 @@ def _official_module():
     sys.path.insert(0, str(runtime))
     try:
         module = importlib.import_module("kklib")
+        _loaded_runtime = module, stamp
         yield module
     except (ImportError, OSError) as exc:
         raise DeviceError(f"Cannot load official K+K Python wrapper: {exc}", "driver_missing") from exc

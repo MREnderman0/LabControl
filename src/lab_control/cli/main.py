@@ -6,14 +6,19 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from lab_control.application.config import ConnectionConfig, load_config
-from lab_control.application.runtime import ApplicationRuntime
-from lab_control.domain.instruments import AcquisitionRequest, DeviceCommand, DeviceError, jsonable, utc_now
 from lab_control.domain.workspace import GENERAL, WORKSPACE_MODES
-from lab_control.instruments.registry import PENDING, PROFILES, SDK_ADAPTERS
+
+
+def ApplicationRuntime(*args, **kwargs):
+    """Keep the CLI runtime factory lazy so diagnostics can start without device dependencies."""
+    from lab_control.application.runtime import ApplicationRuntime as Runtime
+
+    return Runtime(*args, **kwargs)
 
 
 def output(value: Any) -> None:
+    from lab_control.domain.instruments import jsonable
+
     print(json.dumps(jsonable(value), ensure_ascii=False, indent=2, allow_nan=False))
 
 
@@ -40,6 +45,8 @@ def parser() -> argparse.ArgumentParser:
     environment = sub.add_parser("environment", help="Inspect environment without instrument access")
     environment.add_argument("--report", type=Path)
     environment.add_argument("--repair-plan", action="store_true")
+    environment.add_argument("--config-only", action="store_true", help="Exclude saved inventory devices")
+    environment.add_argument("--data-root", type=Path, help="Check a recording directory without saving it")
     components = sub.add_parser("components", help="Explicit component download/verification; never install")
     components.add_argument("component_action", choices=("list", "prepare", "verify"))
     components.add_argument("--component", action="append", default=[])
@@ -103,9 +110,52 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
+def _environment(args) -> int:
+    from lab_control.deployment.preflight import check_core, export_report, failure_report
+
+    failures = check_core()
+    if failures:
+        report = failure_report(failures)
+    else:
+        try:
+            from lab_control.deployment.environment import inspect_environment, plan_repair
+            from lab_control.deployment.inspection_scope import apply_scope, cli_scope
+            from lab_control.discovery.lan import load_lan_settings
+            from lab_control.storage.runtime import runtime_home
+
+            home = args.home or runtime_home()
+            configs, data_root, sources = cli_scope(
+                home, args.config, config_only=args.config_only, data_root=args.data_root
+            )
+            report = inspect_environment(
+                home, configs, lan=load_lan_settings(home).enabled, data_root=data_root, scope="full"
+            )
+            apply_scope(report, sources)
+            report["repair_plan"] = plan_repair(report)
+        except Exception as exc:
+            report = failure_report([], error=f"{type(exc).__name__}: {exc}")
+    if args.report:
+        try:
+            export_report(report, args.report)
+        except OSError as exc:
+            report["export_error"] = str(exc)
+    if sys.stdout is not None:
+        value = report["repair_plan"] if args.repair_plan and not report.get("export_error") else report
+        print(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False))
+    return 0 if report.get("state") == "complete" and not report.get("export_error") else 2
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.action == "environment":
+        return _environment(args)
+
+    from lab_control.application.config import ConnectionConfig, load_config
+    from lab_control.domain.instruments import DeviceError
+
     if args.action == "models":
+        from lab_control.instruments.registry import PENDING, PROFILES, SDK_ADAPTERS
+
         output(
             {
                 "models": {
@@ -131,26 +181,6 @@ def main(argv: list[str] | None = None) -> int:
             from lab_control.storage.analysis import export_analysis
 
             output({"folder": str(export_analysis(args.source, args.output))})
-            return 0
-        if args.action == "environment":
-            from lab_control.deployment.environment import export_report, inspect_environment, plan_repair
-            from lab_control.discovery.lan import load_lan_settings
-            from lab_control.storage.repository import application_home
-
-            home = args.home or application_home()
-            configs = (
-                load_config(args.config)
-                if args.config
-                else (
-                    load_config(home / "config/devices.toml")
-                    if (home / "config/devices.toml").is_file()
-                    else ()
-                )
-            )
-            report = inspect_environment(home, configs, lan=load_lan_settings(home).enabled)
-            if args.report:
-                export_report(report, args.report)
-            output(plan_repair(report) if args.repair_plan else report)
             return 0
         if args.action == "network":
             from lab_control.application.network_setup import inspect_network, plan_dhcp, validate_plan
@@ -219,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _failure(args, exc):
+    from lab_control.domain.instruments import utc_now
+
     return {
         "error": str(exc),
         "code": getattr(exc, "code", "invalid_input"),
@@ -231,6 +263,8 @@ def _failure(args, exc):
 
 def _run_runtime(app, args, configs):
     """Publish one response and one report after every cleanup attempt."""
+    from lab_control.domain.instruments import DeviceError
+
     report: dict[str, Any] = {}
     status = 0
     cleanup: list[str] = []
@@ -267,6 +301,13 @@ def _run_runtime(app, args, configs):
 
 def _execute(app, args, configs, report):
     from lab_control.application.testing import connect_test_target, scan_stress
+    from lab_control.domain.instruments import (
+        AcquisitionRequest,
+        DeviceCommand,
+        DeviceError,
+        jsonable,
+        utc_now,
+    )
 
     if args.action == "doctor":
         return app.diagnostics(), 0

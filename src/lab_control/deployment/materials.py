@@ -97,9 +97,14 @@ class _HTTPSRedirect(urllib.request.HTTPRedirectHandler):
 
 def download_file(component: dict, destination: Path, cancel=None, progress=None) -> str:
     """Retry transient I/O only; integrity failures never select a different version."""
+    _cancelled(cancel)
+    available = sources(component)
+    if not available:
+        filename = component.get("filename") or component.get("name") or component.get("id", "")
+        raise ValueError(f"没有可用的在线来源，请提供离线材料 {filename} 并重新校验")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HTTPSRedirect())
     errors = []
-    for source in sources(component):
+    for source in available:
         url = source["url"]
         if urlsplit(url).scheme != "https":
             raise ValueError("下载地址必须使用 HTTPS")
@@ -292,13 +297,55 @@ def verify_component(component: dict, caches=None, cancel=None) -> dict:
     return result
 
 
+def _runtime_group(component: dict) -> str | None:
+    detection = component.get("detection", {})
+    if detection.get("runtime_files") and not detection.get("config_tool"):
+        return detection.get("adapter")
+    return None
+
+
+def _preparation_members(components, satisfied):
+    # A DLL found in a legacy/shared cache cannot satisfy a wrapper staged elsewhere.
+    # Only expand within the selected dependency closure, never to unrelated tools.
+    groups = {group for c in components if c["id"] not in satisfied and (group := _runtime_group(c))}
+    return [c for c in components if c["id"] not in satisfied or _runtime_group(c) in groups]
+
+
+def preparation_needed(ids, satisfied) -> list[str]:
+    return [c["id"] for c in _preparation_members(component_closure(ids), set(satisfied))]
+
+
+def _check_prepared_runtime(components, cache, cancel) -> None:
+    """Verify the assembled set and, for normal preparation, the effective loader location."""
+    parents: dict[str, Path] = {}
+    for component in components:
+        group = _runtime_group(component)
+        if not group:
+            continue
+        files = {Path(m["path"]).name: m for m in component["archive_members"]}
+        for name in component["detection"]["runtime_files"]:
+            member = files[name]
+            path = (cache or user_cache()) / safe_relative(member["path"])
+            if parents.setdefault(group, path.parent) != path.parent:
+                raise ValueError("配套运行文件不在同一目录，请核对组件清单")
+            check_file(path, member, cancel)
+        if cache is None:
+            from lab_control.instruments.devices.catalog import load_definitions
+
+            model = load_definitions().get(group)
+            if not model or not model.inspect_component:
+                raise ValueError("无法复核运行库的实际加载位置")
+            state, reason = model.inspect_component(component)
+            if state != "ok":
+                raise ValueError(reason)
+
+
 def prepare_components(
     ids, *, satisfied=(), cache=None, caches=None, cancel=None, progress=None, download=True
 ) -> dict:
     results: list[dict] = []
-    for component in component_closure(ids):
-        if component["id"] in satisfied:
-            continue
+    components = _preparation_members(component_closure(ids), set(satisfied))
+    for component in components:
         if cancel and cancel.is_set():
             break
         if any(r["state"] != "prepared" and r["id"] in component.get("dependencies", []) for r in results):
@@ -312,14 +359,20 @@ def prepare_components(
                 component, cache=cache, caches=caches, cancel=cancel, progress=progress, download=download
             )
         )
+    issue = None
+    prepared = bool(results) and all(r["state"] == "prepared" for r in results)
+    if prepared and not (cancel and cancel.is_set()):
+        try:
+            _check_prepared_runtime(components, cache, cancel)
+        except (OSError, KeyError, ValueError) as exc:
+            issue = f"材料已准备，运行库复核未通过。{exc}"
     return {
         "schema_version": 1,
         "kind": "component_preparation",
         "items": results,
         "state": "cancelled" if cancel and cancel.is_set() else "complete",
-        "passed": bool(results)
-        and all(r["state"] == "prepared" for r in results)
-        and not (cancel and cancel.is_set()),
+        "passed": prepared and not issue and not (cancel and cancel.is_set()),
+        **({"message": issue} if issue else {}),
         "installed": False,
         "hardware_accepted": False,
     }
@@ -349,11 +402,32 @@ def components_cli(args) -> dict:
         }
     from lab_control.deployment.catalog import model_components
 
-    ids = [*args.component, *model_components(getattr(args, "model", ()))]
+    manifest = load_manifest()
+    groups = {c["id"]: c["members"] for c in manifest["components"] if c.get("members")}
+    ids = [key for key in args.component if key not in groups]
+    unresolved = {
+        key: groups[key] for key in args.component if key in groups and not set(ids).intersection(groups[key])
+    }
     if getattr(args, "common", False):
         from lab_control.deployment.catalog import default_components
 
-        ids = [*default_components(load_manifest()), *ids]
+        ids = [*default_components(manifest), *ids]
+    for model in getattr(args, "model", ()):
+        keys = model_components((model,))
+        # A multi-interface instrument can use one actual controller. Do not
+        # expand its other possible routes into downloads for unrelated hardware.
+        options = {key: groups[key] for key in keys if key in groups}
+        if options and not any(set(ids).intersection(members) for members in options.values()):
+            unresolved.update(options)
+        ids.extend(key for key in keys if key not in groups)
+    if unresolved:
+        return {
+            "passed": False,
+            "state": "needs_selection",
+            "choose_driver": unresolved,
+            "items": [],
+            "error": "请按实际控制器使用 --component 指定对应驱动，未准备其他备选材料。",
+        }
     if not ids:
         raise ValueError("请用 --common、--component 或 --model 指定所需材料")
     if args.component_action == "verify":

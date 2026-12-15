@@ -21,13 +21,14 @@ def inspect_network(cancel=None) -> dict[str, Any]:
         raise ValidationError("Network deployment inspection currently requires Windows")
     script = r"""
 [Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+$ipv4=@(Get-NetIPAddress -AddressFamily IPv4)
 $adapters=@(Get-NetAdapter -Physical | ForEach-Object {
     $a=$_
     [pscustomobject]@{
         id=$a.InterfaceGuid.ToString(); name=$a.Name; index=$a.ifIndex; up=($a.Status -eq 'Up')
         ethernet=($a.InterfaceType -eq 6)
-        addresses=@(Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 |
-            Where-Object {$_.AddressState -eq 'Preferred'} | ForEach-Object {
+        addresses=@($ipv4 |
+            Where-Object {$_.InterfaceIndex -eq $a.ifIndex -and $_.AddressState -eq 'Preferred'} | ForEach-Object {
                 [pscustomobject]@{ip=$_.IPAddress;prefix=$_.PrefixLength;origin=$_.PrefixOrigin.ToString()}
             })
         gateways=@(Get-NetRoute -InterfaceIndex $a.ifIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
@@ -39,7 +40,7 @@ $adapters=@(Get-NetAdapter -Physical | ForEach-Object {
     adapters=$adapters
     routes=@(Get-NetRoute -AddressFamily IPv4 | Select-Object InterfaceIndex,DestinationPrefix,NextHop,RouteMetric)
     dns=@(Get-DnsClientServerAddress -AddressFamily IPv4 | Select-Object InterfaceIndex,ServerAddresses)
-    profiles=@(Get-NetConnectionProfile | Select-Object InterfaceIndex,NetworkCategory)
+    profiles=@(Get-NetConnectionProfile | Select-Object InterfaceIndex,@{Name='NetworkCategory';Expression={[string]$_.NetworkCategory}})
     dhcp_listeners=@(Get-NetUDPEndpoint -LocalPort 67 -ErrorAction SilentlyContinue |
         Select-Object LocalAddress,OwningProcess)
 } | ConvertTo-Json -Depth 6 -Compress

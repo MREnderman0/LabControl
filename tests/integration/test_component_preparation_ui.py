@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from lab_control.application.runtime import ApplicationRuntime
+from lab_control.deployment import materials
 from lab_control.domain.instruments import DeviceError
 from lab_control.ui.pages import component_preparation as ui
 
@@ -23,6 +24,47 @@ def runtime(root):
     value.begin_maintenance = lambda: setattr(value, "active", True)
     value.end_maintenance = lambda: setattr(value, "active", False)
     return value
+
+
+def missing_components(*args, selected_components, **kwargs):
+    return {
+        "state": "complete",
+        "items": [{"id": key, "state": "missing", "reason": "fixture"} for key in selected_components],
+    }
+
+
+@pytest.mark.parametrize("state", ["incompatible", "unknown", "ok"])
+def test_only_confirmed_older_vc_can_stage_a_manual_update(qtbot, tmp_path, state):
+    calls, opened = [], []
+    key = "msvc-runtime"
+
+    def inspect(*args, **kwargs):
+        return {"items": [{"id": key, "state": state, "reason": "fixture"}]}
+
+    def prepare(ids, **kwargs):
+        calls.append(ids)
+        kwargs["progress"]({"id": key, "state": "prepared", "path": "vc_redist.x64.exe"})
+        return {"passed": True}
+
+    rt = runtime(tmp_path)
+    panel = ui.ComponentPreparationPanel(rt, preparer=prepare, inspector=inspect, launcher=opened.append)
+    qtbot.addWidget(panel)
+    try:
+        panel._add([key], replace=True)
+        component = panel.catalog[key]
+        assert component["url"] == materials.sources(component)[0]["url"]
+        assert component["sha256"] in component["url"].lower()
+        panel.prepare_button.click()
+        qtbot.waitUntil(panel.prepare_button.isEnabled)
+        if state == "incompatible":
+            assert calls == [[key]]
+            assert "更新包已校验" in panel.status.text()
+            assert "vc_redist.x64.exe" in panel.details.toPlainText()
+        else:
+            assert not calls
+        assert not panel.install_button.isEnabled() and not opened and not rt.active
+    finally:
+        panel.shutdown()
 
 
 def test_selection_download_and_explicit_installer_click(qtbot, tmp_path, monkeypatch):
@@ -44,7 +86,8 @@ def test_selection_download_and_explicit_installer_click(qtbot, tmp_path, monkey
     monkeypatch.setattr(ui, "check_file", lambda *a: None)
     try:
         assert set(panel.selected()) == COMMON
-        panel.table.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+        for key in COMMON:
+            panel.rows[key].setCheckState(0, Qt.CheckState.Unchecked)
         assert panel.selected() == []
         assert calls == opened == []
         panel.prepare()
@@ -104,9 +147,10 @@ def test_recheck_unknown_preserves_prepared_materials_without_claiming_failure(q
 def test_busy_session_or_failed_verification_cannot_launch(qtbot, tmp_path, monkeypatch):
     rt = runtime(tmp_path)
     opened = []
-    panel = ui.ComponentPreparationPanel(rt, inspector=lambda *a, **k: {"items": []}, launcher=opened.append)
+    panel = ui.ComponentPreparationPanel(rt, inspector=missing_components, launcher=opened.append)
     qtbot.addWidget(panel)
     panel.table.setCurrentItem(panel.rows["msvc-runtime"])
+    panel.inspections["msvc-runtime"] = {"state": "missing"}
     panel.results["msvc-runtime"] = {"state": "prepared"}
     try:
         rt.begin_maintenance = lambda: (_ for _ in ()).throw(DeviceError("设备正在使用", "maintenance_busy"))
@@ -229,11 +273,12 @@ def test_unchecking_prepared_component_blocks_click_and_queued_launch(qtbot, tmp
 
     monkeypatch.setattr(ui, "verify_component", verify)
     monkeypatch.setattr(ui, "check_file", lambda *a: None)
-    panel = ui.ComponentPreparationPanel(rt, inspector=lambda *a, **k: {"items": []}, launcher=opened.append)
+    panel = ui.ComponentPreparationPanel(rt, inspector=missing_components, launcher=opened.append)
     qtbot.addWidget(panel)
     try:
         row = panel.rows["msvc-runtime"]
         panel.table.setCurrentItem(row)
+        panel.inspections["msvc-runtime"] = {"state": "missing"}
         panel.update_item({"id": "msvc-runtime", "state": "prepared"})
         row.setCheckState(0, Qt.CheckState.Unchecked)
         panel.install()
@@ -258,10 +303,11 @@ def test_model_dependency_selection_and_iso_instructions(qtbot, tmp_path):
         calls.append(set(ids))
         return {"passed": True}
 
-    panel = ui.ComponentPreparationPanel(rt, inspector=lambda *a, **k: {"items": []}, preparer=prepare)
+    panel = ui.ComponentPreparationPanel(rt, inspector=missing_components, preparer=prepare)
     qtbot.addWidget(panel)
     try:
-        panel.table.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+        for key in COMMON:
+            panel.rows[key].setCheckState(0, Qt.CheckState.Unchecked)
         panel.rows["kplusk-python-wrapper"].setCheckState(0, Qt.CheckState.Checked)
         panel.prepare()
         qtbot.waitUntil(panel.prepare_button.isEnabled)
@@ -274,5 +320,226 @@ def test_model_dependency_selection_and_iso_instructions(qtbot, tmp_path):
         panel.table.setCurrentItem(panel.rows["ni-daqmx"])
         assert "fixture.iso" in panel.details.toPlainText() and "装载" in panel.details.toPlainText()
         assert not panel.install_button.isEnabled()
+    finally:
+        panel.shutdown()
+
+
+@pytest.mark.parametrize("state", ["omit", "cancelled", "error", "unknown", "incompatible", "ok", "partial"])
+def test_install_rechecks_target_and_fails_closed(state, qtbot, tmp_path, monkeypatch):
+    rt, opened, reports = runtime(tmp_path), [], []
+    key = "rs-visa"
+
+    def inspect(*args, **kwargs):
+        assert kwargs["scope"] == "selected"
+        assert kwargs["selected_components"] == (key,)
+        item = {"id": key, "state": state, "reason": "版本比安装包新"}
+        if state == "omit":
+            return {"state": "complete", "items": [{"id": "manifest", "state": "ok"}]}
+        if state in {"cancelled", "partial"}:
+            return {
+                "state": "cancelled" if state == "cancelled" else "complete",
+                "inspection_complete": False,
+                "items": [dict(item, state="missing")],
+            }
+        return {"state": "complete", "items": [item]}
+
+    def never_verify(*args):
+        pytest.fail("an unconfirmed target must not proceed to the installer")
+
+    monkeypatch.setattr(ui, "verify_component", never_verify)
+    panel = ui.ComponentPreparationPanel(
+        rt, inspector=inspect, launcher=opened.append, on_report=reports.append
+    )
+    qtbot.addWidget(panel)
+    try:
+        panel.inspections[key] = {"state": "missing"}
+        panel.update_item({"id": key, "state": "prepared"})
+        assert panel.install_button.isEnabled()
+        panel.install_button.click()
+        qtbot.waitUntil(lambda: not panel.busy())
+        assert not rt.active and not opened and not panel.install_button.isEnabled()
+        assert len(reports) == 1
+        if state in {"omit", "partial", "error", "cancelled"}:
+            assert reports[0]["state"] in {"error", "cancelled"}
+            assert not reports[0]["inspection_complete"]
+        elif state == "ok":
+            assert "兼容" in panel.rows[key].text(2)
+        elif state == "unknown":
+            assert "版本比安装包新" in panel.details.toPlainText()
+    finally:
+        panel.shutdown()
+
+
+def test_first_screen_focus_and_targeted_recheck(qtbot, tmp_path, monkeypatch):
+    rt, opened, reports, calls = runtime(tmp_path), [], [], []
+    rt.repository.data_root = tmp_path / "records"
+
+    def inspect(*args, **kwargs):
+        assert kwargs["scope"] == "selected" and kwargs["data_root"] == rt.repository.data_root
+        calls.append(kwargs["selected_components"])
+        report = missing_components(*args, **kwargs)
+        if opened:
+            report["items"][0]["state"] = "ok"
+        return report
+
+    def prepare(ids, **kwargs):
+        for key in ids:
+            kwargs["progress"]({"id": key, "state": "prepared"})
+        return {"passed": True}
+
+    monkeypatch.setattr(ui, "_verified_installer", lambda *a: tmp_path / "stub")
+    panel = ui.ComponentPreparationPanel(
+        rt, inspector=inspect, preparer=prepare, launcher=opened.append, on_report=reports.append
+    )
+    qtbot.addWidget(panel)
+    try:
+        panel.resize(814, 520)
+        panel.show()
+        qtbot.waitExposed(panel)
+        for key in COMMON:
+            assert (
+                panel.table.viewport().rect().contains(panel.table.visualItemRect(panel.rows[key]).center())
+            )
+        assert not calls and not opened and panel.rows["ni-4882"].isHidden()
+        panel.prepare_button.click()
+        qtbot.waitUntil(panel.install_button.isEnabled)
+        target = panel.current_id()
+        assert target in COMMON and panel.catalog[target]["name"] in panel.status.text()
+        assert not opened
+        panel.install_button.click()
+        qtbot.waitUntil(lambda: bool(opened))
+        assert rt.active
+        panel.recheck_button.click()
+        qtbot.waitUntil(lambda: not panel.busy())
+        assert not rt.active and len(reports) == 3
+        assert set(calls[0]) == COMMON and calls[1:] == [(target,), (target,)]
+        assert reports[-1]["items"][0]["state"] == "ok"
+        assert "兼容" in panel.rows[target].text(2)
+        assert panel.current_id() in COMMON - {target}
+    finally:
+        panel.shutdown()
+
+
+def test_first_run_marker_error_does_not_prevent_return(qtbot, tmp_path):
+    (tmp_path / "maintenance").write_text("conflict", encoding="utf-8")
+    QTimer.singleShot(0, lambda: QApplication.activeModalWidget().reject())
+    notice = ui.show_preparation(runtime(tmp_path), None, first_run=True)
+    assert "下次启动将重试" in notice
+    assert (tmp_path / "maintenance").read_text(encoding="utf-8") == "conflict"
+
+
+@pytest.mark.parametrize("preparing", [True, False])
+def test_scope_is_frozen_and_close_does_not_release_active_work(qtbot, tmp_path, preparing):
+    rt, reports, prepared = runtime(tmp_path), [], []
+    entered, release = threading.Event(), threading.Event()
+    seen = []
+
+    def slow(*args, selected_components, cancel):
+        seen.append(cancel)
+        entered.set()
+        release.wait(2)
+        return missing_components(selected_components=selected_components)
+
+    panel = ui.ComponentPreparationPanel(
+        rt, inspector=slow, preparer=prepared.append, on_report=reports.append
+    )
+    qtbot.addWidget(panel)
+    try:
+        panel._add(["kplusk-python-wrapper"], replace=True)
+        expected = set(panel.selected())
+        (panel.prepare if preparing else panel.recheck)()
+        qtbot.waitUntil(entered.is_set)
+        assert not panel.device_choice.isEnabled() and not panel.table.isEnabled()
+        assert panel.cancel_button.isEnabled()
+        panel.rows["kplusk-library-win"].setCheckState(0, Qt.CheckState.Unchecked)
+        assert set(panel.selected()) == expected
+        panel.shutdown()
+        assert seen[0].is_set() and not panel.future.done() and rt.active == preparing
+    finally:
+        release.set()
+        panel.shutdown()
+    qtbot.waitUntil(lambda: panel.future.done() and not rt.active)
+    assert not reports and not prepared
+
+
+def test_group_requires_explicit_controller_and_offline_errors_are_visible(qtbot, tmp_path, monkeypatch):
+    attempts = []
+
+    def prepare(ids, **kwargs):
+        attempts.append((ids, kwargs["caches"], kwargs["download"]))
+        kwargs["progress"]({"id": "ftdi-vcp", "state": "blocked", "error": "校验失败，版本不符"})
+        return {"passed": False}
+
+    panel = ui.ComponentPreparationPanel(runtime(tmp_path), inspector=missing_components, preparer=prepare)
+    qtbot.addWidget(panel)
+    try:
+        panel._add(["serial-interface"], replace=True)
+        assert not panel.selected() and not panel.prepare_button.isEnabled()
+        assert not panel.groups["serial-interface"].flags() & Qt.ItemFlag.ItemIsUserCheckable
+        panel.rows["ftdi-vcp"].setCheckState(0, Qt.CheckState.Checked)
+        panel.table.setCurrentItem(panel.rows["ftdi-vcp"])
+        assert "没有在线来源" in panel.details.toPlainText()
+        assert panel.catalog["ftdi-vcp"]["filename"] in panel.details.toPlainText()
+        monkeypatch.setattr(ui.QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
+        panel.offline_button.click()
+        qtbot.waitUntil(panel.prepare_button.isEnabled)
+        assert attempts == [(["ftdi-vcp"], (tmp_path,), False)]
+        assert "校验失败，版本不符" in panel.details.toPlainText()
+        assert not panel.install_button.isEnabled()
+    finally:
+        panel.shutdown()
+
+
+def test_no_download_attempt_for_offline_only_material(tmp_path, monkeypatch):
+    monkeypatch.setattr(materials.urllib.request, "build_opener", lambda *a: pytest.fail("network"))
+    with pytest.raises(ValueError, match="没有可用的在线来源.*fixture.zip"):
+        materials.download_file({"filename": "fixture.zip"}, tmp_path / "fixture.zip")
+
+
+def test_newer_unverified_product_skips_older_download(qtbot, tmp_path):
+    def newer(*args, **kwargs):
+        return {
+            "state": "complete",
+            "items": [{"id": "rs-visa", "state": "unknown", "reason": "已装 8.0.0，材料版本 7.2.6"}],
+        }
+
+    calls = []
+    panel = ui.ComponentPreparationPanel(
+        runtime(tmp_path), inspector=newer, preparer=lambda *a, **kw: calls.append(a)
+    )
+    qtbot.addWidget(panel)
+    try:
+        panel._add(["rs-visa"], replace=True)
+        panel.prepare_button.click()
+        qtbot.waitUntil(panel.prepare_button.isEnabled)
+        assert not calls and not panel.install_button.isEnabled()
+        assert "保留现有版本" in panel.details.toPlainText() and "8.0.0" in panel.details.toPlainText()
+    finally:
+        panel.shutdown()
+
+
+def test_partial_runtime_is_prepared_as_a_set(qtbot, tmp_path):
+    def inspect(*args, **kwargs):
+        report = missing_components(*args, **kwargs)
+        for item in report["items"]:
+            if item["id"] == "kplusk-library-win":
+                item["state"] = "ok"
+        return report
+
+    rt = runtime(tmp_path)
+    calls = []
+
+    def prepare(ids, **kw):
+        calls.append((set(ids), kw["satisfied"], rt.active))
+        return {"passed": False, "message": "需重启后复查"}
+
+    panel = ui.ComponentPreparationPanel(rt, inspector=inspect, preparer=prepare)
+    qtbot.addWidget(panel)
+    try:
+        panel._add(["kplusk-python-wrapper"], replace=True)
+        panel.prepare_button.click()
+        qtbot.waitUntil(panel.prepare_button.isEnabled)
+        assert calls == [({"kplusk-library-win", "kplusk-python-wrapper"}, set(), True)]
+        assert "重启后复查" in panel.status.text() and not rt.active
     finally:
         panel.shutdown()

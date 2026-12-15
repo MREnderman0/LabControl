@@ -144,6 +144,9 @@ class DeviceDefinition:
     readonly_probe: Callable[[ConnectionConfig], DeviceIdentity] | None = None
 
     inspect_component: Callable[[dict], tuple[str, str]] | None = None
+    # Installation material can be optional or only needed on a local route.
+    component_required: Callable[[ConnectionConfig, str], bool] | None = None
+    component_executable: Callable[[str], Path] | None = None
     # Local watch rows can consume existing frames without advertising a remote metric.
     watch_only_profiles: tuple[MetricProfile, ...] = ()
     advertised_socket_port: Callable[[str, Callable[[str, str], bytes]], int | None] | None = None

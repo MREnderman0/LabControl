@@ -152,7 +152,11 @@ class StaticAddressStore:
         self.repository = repository
 
     def entries(self) -> tuple[StaticAddress, ...]:
-        raw = self.repository.load_workspace(STATIC_ADDRESSES_KEY, [])
+        return self.parse_entries(self.repository.load_workspace(STATIC_ADDRESSES_KEY, []))
+
+    @staticmethod
+    def parse_entries(raw) -> tuple[StaticAddress, ...]:
+        """Parse an existing snapshot without creating or modifying a repository."""
         if raw is None:
             return ()
         if isinstance(raw, dict):

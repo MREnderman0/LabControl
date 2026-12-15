@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -37,12 +37,32 @@ class WorkspaceActions:
         window = self.window
         from lab_control.ui.pages.component_preparation import show_preparation
 
-        show_preparation(window.runtime, window, first_run=True)
+        try:
+            warning = show_preparation(
+                window.runtime, window, first_run=True, on_report=window.environment_panel.reconcile
+            )
+        except Exception as exc:
+            # A damaged maintenance catalog must not disable discovery.
+            warning = f"未能打开组件准备，请在系统设置中检查环境。{exc}"
+        if warning:
+            window.message.setText(warning)
+            window.environment_panel.startup_warning(warning)
+        self._start_devices()
+
+    def _start_devices(self):
+        window = self.window
+        if window._shutdown_started or window.closing:
+            return
         if window.runtime.hardware:
+            if window.runtime.sessions.maintenance_active:
+                # Closing the first-run panel may be draining a cancelled cache update.
+                QTimer.singleShot(200, window, self._start_devices)
+                return
             window.runtime.device_changes.start()
         window.scan()
         if window.runtime.hardware:
             window.runtime.serial_autoconnect.start()
+            window.environment_panel.schedule_quick()
 
     def scan(self) -> None:
         window = self.window
@@ -261,9 +281,22 @@ class WorkspaceActions:
             layout.addWidget(text)
             dialog.exec()
         elif label in {"scan", "address_scan"}:
-            notices, detail = scan_notices(result)
+            from lab_control.deployment.inspection_scope import merge_configurations
+
+            configs = merge_configurations(
+                window.runtime.configurations,
+                window.records.values(),
+                automatic=getattr(window.runtime, "record_on_connect", {}) or {},
+            )
+            routes = {c.transport for c in configs}
+            notices, detail = scan_notices(result, routes=routes)
             if notices:
-                window.message.present(notices, detail)
+                identified = {
+                    i["device_id"]
+                    for i in result.get("items", ())
+                    if i.get("device_id") and i.get("reason") in {"identified", "cached_active_session"}
+                }
+                window.message.present(notices, detail, identified=len(identified))
             else:
                 window.message.setText(
                     "扫描已取消"
@@ -305,15 +338,57 @@ class WorkspaceActions:
             window.bridge.worker.shutdown(wait=False)
             window.close()
 
+    def _show_environment(self):
+        window = self.window
+        window.navigate("系统设置")
+        self.focus_environment()
+        QTimer.singleShot(0, window, self.focus_environment)
+
+    def focus_environment(self):
+        window = self.window
+        scroll = window.settings_page
+        parent = scroll.widget()
+        target = window.environment_panel
+        if (
+            parent is not None
+            and not window._shutdown_started
+            and scroll.isVisible()
+            and not target.all_button.isChecked()
+        ):
+            scroll.verticalScrollBar().setValue(target.mapTo(parent, target.rect().topLeft()).y() - 12)
+
     def prepare_component(self, component: str) -> None:
         window = self.window
-        window.navigate("系统设置")
-        window.settings_page.ensureWidgetVisible(window.environment_panel, 0, 0)
-        from lab_control.ui.pages.component_preparation import show_preparation
+        if component == "scan-notices":
+            self._scan_details()
+            return
+        self._show_environment()
+        window.environment_panel.prepare_components(component)
 
-        show_preparation(window.runtime, window.environment_panel, component=component)
+    def _scan_details(self):
+        window = self.window
+        dialog = QDialog(window)
+        dialog.setWindowTitle("扫描结果与设备支持")
+        dialog.resize(660, 410)
+        layout = QVBoxLayout(dialog)
+        body = QTextBrowser()
+        lines = [("按需选用　" if n.optional else "") + n.text for n in window.message.notices]
+        if window.message.raw_detail:
+            lines.extend(("", "技术详情", window.message.raw_detail))
+        body.setPlainText("\n".join(lines))
+        layout.addWidget(body)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+        buttons.addButton("进入环境与修复", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
+        layout.addWidget(buttons)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if accepted:
+            self.diagnose()
 
     def diagnose(self) -> None:
-        window = self.window
-        window.navigate("系统设置")
-        window.environment_panel.start()
+        self._show_environment()
+        self.window._follow_diagnosis = True
+        self.window.environment_panel.start()

@@ -222,7 +222,7 @@ def default_components(manifest: dict) -> list[str]:
 
 def recommended_components(manifest: dict, configs) -> tuple[set[str], set[str]]:
     """Suggest specific material, never every alternative in a driver group."""
-    needed = required_components(configs)
+    needed = required_components(configs, manifest=manifest)
     common = set(default_components(manifest))
     selected = {"msvc-runtime"}
     if not configs:
@@ -246,11 +246,37 @@ def model_components(models) -> list[str]:
     return list(dict.fromkeys(keys))
 
 
-def required_components(configs, *, lan: bool = False, dhcp: bool = False) -> set[str]:
+def serial_drivers(config, components: dict) -> list[str]:
+    """Only a complete, unambiguous VID/PID can choose a specific serial driver."""
+    return drivers_for_instance(config.usb_instance_id, components)
+
+
+def drivers_for_instance(instance: str, components: dict) -> list[str]:
+    hardware_id = serial_hardware_id(instance)
+    if not hardware_id:
+        return []
+    return [
+        key
+        for key in components.get("serial-interface", {}).get("members", ())
+        if hardware_id in components[key]["detection"].get("hardware_ids", ())
+    ]
+
+
+def serial_hardware_id(instance: str) -> str:
+    """Do not infer a controller from a prefix or a VID/PID in the serial-number field."""
+    identity = re.match(r"^(?:USB[\\/])?(VID_[0-9A-F]{4}&PID_[0-9A-F]{4})(?=[\\&/]|$)", instance.upper())
+    return identity[1] if identity else ""
+
+
+def required_components(
+    configs, *, lan: bool = False, dhcp: bool = False, manifest=None, routes: dict | None = None
+) -> set[str]:
+    """Optionally retain each concrete dependency's active endpoints for inspection."""
     from lab_control.instruments.devices.catalog import load_definitions
 
     definitions = load_definitions()
-    manifest = load_manifest()
+    manifest = manifest or load_manifest()
+    by_id = {c["id"]: c for c in manifest["components"]}
     required = {"msvc-runtime"}
     if lan:
         required.add("rs-visa")
@@ -259,22 +285,37 @@ def required_components(configs, *, lan: bool = False, dhcp: bool = False) -> se
     for config in configs:
         if config.transport == "mock":
             continue
-        for component in manifest["components"]:
-            if config.transport in component["transports"] or config.adapter in component["adapters"]:
-                required.add(component["id"])
         definition = definitions.get(config.adapter)
-        if definition:
-            by_id = {c["id"]: c for c in manifest["components"]}
-            required.update(
-                key
-                for key in definition.deployment_components
-                if not by_id[key].get("members")
-                and (not by_id[key]["transports"] or config.transport in by_id[key]["transports"])
-            )
+        declared = definition.deployment_components if definition else ()
+        matched = set()
+        for key, component in by_id.items():
+            if component.get("members"):
+                continue
+            transports = component["transports"]
+            if not (
+                config.transport in transports
+                or config.adapter in component["adapters"]
+                or (key in declared and not transports)
+            ):
+                continue
+            if (
+                definition
+                and definition.component_required
+                and not definition.component_required(config, key)
+            ):
+                continue
+            matched.add(key)
         if config.resource.upper().startswith("GPIB"):
-            required.add("gpib-interface")
+            matched.add("gpib-interface")
         if (config.transport == "serial" or config.resource.upper().startswith("ASRL")) and not (
             definition is not None and definition.serial_driver_managed
         ):
-            required.add("serial-interface")
+            matched.add("serial-interface")
+            matches = serial_drivers(config, by_id)
+            if len(matches) == 1:
+                matched.add(matches[0])
+        required.update(matched)
+        if routes is not None:
+            for key in matched:
+                routes.setdefault(key, []).append(config)
     return required
