@@ -18,7 +18,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -377,8 +377,6 @@ class Recording:
         self.folder = self.context.folder
         self.raw_folder = self.context.raw_folder
         self.prepare_storage = prepare_storage
-        if prepare_storage:
-            self.context.prepare()
         self.csv_interval, self.wake = csv_interval, wake
         self.max_frames, self.max_bytes = max_frames, max_bytes
         self.lock = threading.RLock()
@@ -412,8 +410,19 @@ class Recording:
         self.csv_supervisor = CsvConversionSupervisor(self)
         self.thread = threading.Thread(target=self._write_loop, name="binary-recording", daemon=True)
         self.csv_thread = threading.Thread(target=self._csv_loop, name="csv-supervisor", daemon=True)
-        self.thread.start()
-        self.csv_thread.start()
+        self.write_handles = ExitStack()
+        try:
+            if prepare_storage:
+                self.context.prepare(writing=self.write_handles)
+            self.thread.start()
+            self.csv_thread.start()
+        except BaseException:
+            self.write_handles.close()
+            if self.thread.is_alive():
+                self.accepting = False
+                self.event.set()
+                self.thread.join()
+            raise
 
     @staticmethod
     def validate_csv_interval(value: float) -> None:

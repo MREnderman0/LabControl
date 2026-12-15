@@ -269,6 +269,10 @@ class CsvConversionSupervisor:
                     pass  # The in-memory error/counts remain available if the disk itself failed.
         finally:
             # Even a secondary summary/description failure must settle waiters.
+            try:
+                recording.write_handles.close()
+            except OSError as exc:
+                recording.csv_error = recording.csv_error or str(exc)
             if not recording.finished.done():
                 recording.finished.set_result(list(recording.segments.paths))
             recording.wake()

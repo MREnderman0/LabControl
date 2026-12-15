@@ -29,6 +29,10 @@ from lab_control.storage.processing import current_result, image_home, result_ho
 from lab_control.ui.pages.processing_viewer import ProcessingViewer
 from lab_control.ui.widgets.workspace_combo import WorkspaceComboBox
 
+_PROCESS_HELP = "整理数据并自动生成 PNG 图片"
+_CSV_HELP = "从选中设备的原始帧重新导出至新目录，保留现有文件"
+_TRASH_HELP = "将本次采集及处理结果一起移入系统回收站"
+
 
 def processing_notice(results):
     errors = [f"{row['device']}：{row['error']}" for row in results if row.get("error")]
@@ -63,7 +67,8 @@ class DataProcessingPage(QWidget):
         self.rows: dict[str, tuple] = {}
         self.date_groups: dict[tuple[str, str], QTreeWidgetItem] = {}
         self.date_expanded: dict[tuple[str, str], bool] = {}
-        self.last_jobs = {}
+        self._refresh_requested: set[str] = set()
+        self._detail_reason = ""
         self.pending_destination: Path | None = None
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
@@ -96,7 +101,8 @@ class DataProcessingPage(QWidget):
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for index, width in ((1, 225), (2, 180), (3, 130), (4, 480)):
+        status_width = max(130, self.tree.fontMetrics().horizontalAdvance("原始数据库被占用…") + 28)
+        for index, width in ((1, 225), (2, 180), (3, status_width), (4, 480)):
             self.tree.setColumnWidth(index, width)
         self.tree.itemClicked.connect(
             lambda item, column: (
@@ -120,11 +126,11 @@ class DataProcessingPage(QWidget):
         self.open_device_button.setEnabled(False)
         self.open_device_button.clicked.connect(self.open_device_page)
         self.process_button = QPushButton("处理本次采集")
-        self.process_button.setToolTip("整理数据并自动生成 PNG 图片")
+        self.process_button.setToolTip(_PROCESS_HELP)
         self.process_button.clicked.connect(lambda: self.process(self.entry) if self.entry else None)
         bar.addWidget(self.process_button)
         self.csv_button = QPushButton("另存 CSV")
-        self.csv_button.setToolTip("从选中设备的原始帧重新导出至新目录，保留现有文件")
+        self.csv_button.setToolTip(_CSV_HELP)
         self.csv_button.clicked.connect(self.export_csv)
         bar.addWidget(self.csv_button)
         self.cancel_button = QPushButton("取消处理")
@@ -218,6 +224,17 @@ class DataProcessingPage(QWidget):
             group.setExpanded(self.date_expanded.get(key, True))
             for entry, stamp in groups[date]:
                 self._add_row(group, entry, stamp)
+        if self.entry is not None:
+            row = self.rows.get(self.entry.key)
+            # Refresh the selected device's summary without resetting its chart or channels.
+            if row and [(d.folder, d.metadata) for d in row[0].devices] == [
+                (d.folder, d.metadata) for d in self.entry.devices
+            ]:
+                self.entry = row[0]
+            else:
+                self.stack.setCurrentIndex(0)
+                self.entry = None
+                self.viewer.clear()
         self.update_states()
         if not self.rows:
             self.message.setText("此分类暂无采集记录，可添加历史数据目录。")
@@ -242,10 +259,6 @@ class DataProcessingPage(QWidget):
         ):
             button = QPushButton(label)
             button.clicked.connect(lambda _checked=False, e=entry, action=handler: action(e))
-            if label == "移入回收站":
-                button.setToolTip("将本次采集及处理结果一起移入系统回收站")
-            elif label == "处理数据":
-                button.setToolTip("整理数据并自动生成 PNG 图片")
             row.addWidget(button)
             buttons.append(button)
         cancel = QPushButton("取消")
@@ -256,58 +269,69 @@ class DataProcessingPage(QWidget):
         item.setSizeHint(0, QSize(0, max(48, actions.sizeHint().height())))
         self.rows[entry.key] = (entry, item, buttons, cancel)
 
+    @staticmethod
+    def _result_status(entry: RecordingEntry) -> str:
+        completed = 0
+        for device in entry.devices:
+            if device.error:
+                return device.error
+            try:
+                completed += current_result(result_home(entry.folder, device)) is not None
+            except (OSError, ValueError, TypeError) as exc:
+                return f"结果索引损坏，可重新处理：{exc}"
+        status = f"已处理 {completed}/{len(entry.devices)}" if completed else "未处理"
+        if warnings := "；".join(f"{d.label}：{d.warning}" for d in entry.devices if d.warning):
+            return f"采集有提示 · {status} · {warnings}"
+        return status
+
     def update_states(self) -> None:
         jobs = self.service.snapshot()
+        changed: set[str] = set()
         for key, (entry, item, buttons, cancel) in self.rows.items():
             job = jobs.get(key, {})
             busy = job.get("state") in {"queued", "running"}
-            reason = ""
-            try:
-                self.service.check_idle(entry)
-            except Exception as exc:
-                reason = str(exc)
-            process_allowed = True
-            if reason:
-                try:
-                    self.service.check_idle(entry, allow_corrupt=True)
-                except Exception:
-                    process_allowed = False
-            completed = 0
-            damaged = ""
-            for device in entry.devices:
-                if device.error:
-                    damaged = device.error
-                    continue
-                try:
-                    completed += current_result(result_home(entry.folder, device)) is not None
-                except (OSError, ValueError, TypeError) as exc:
-                    damaged = f"结果索引损坏，可重新处理：{exc}"
-            status = f"已处理 {completed}/{len(entry.devices)}" if completed else "未处理"
-            if damaged:
-                status = damaged
             if busy:
                 status = (
                     f"{job.get('device') or '后台任务'} · {job.get('stage', '整理数据')} · "
                     f"{job['done']}/{job['total'] or '…'}"
                 )
-            elif job.get("state") in {"failed", "cancelled"}:
-                status = job.get("error", "处理失败")
-            elif notice := processing_notice(job.get("results", [])):
-                status = notice
-            elif reason:
-                status = reason
-            elif warnings := "；".join(f"{d.label}：{d.warning}" for d in entry.devices if d.warning):
-                status = f"采集有提示 · {status} · {warnings}"
+                process_error = export_error = manage_error = status
+                reason = ""
+            else:
+                try:
+                    access = self.service.availability(entry)
+                    process_error, export_error, manage_error = (
+                        access.process_error,
+                        access.export_error,
+                        access.manage_error,
+                    )
+                    reason = process_error or export_error or access.warning or manage_error
+                    if access.refresh_required:
+                        changed.add(key)
+                        reason = reason or "正在更新采集摘要"
+                except Exception as exc:
+                    reason = process_error = export_error = manage_error = f"暂时无法核实记录状态，{exc}"
+                status = reason or self._result_status(entry)
+            # A previous failure is useful context, not a lock on the current recording.
+            previous = ""
+            if not busy and not reason:
+                previous = processing_notice(job.get("results", [])) or job.get("error", "")
             item.setText(3, status)
-            item.setToolTip(3, status)
-            for button in buttons:
-                button.setEnabled(not busy and not reason)
-            buttons[0].setEnabled(not busy and process_allowed)
+            item.setToolTip(3, f"{status}\n上次任务 · {previous}" if previous else status)
+            buttons[0].setEnabled(not process_error)
+            buttons[0].setToolTip(process_error or _PROCESS_HELP)
+            for button, tip in zip(buttons[1:4], ("", _TRASH_HELP, ""), strict=True):
+                button.setEnabled(not manage_error)
+                button.setToolTip(manage_error or tip)
             buttons[-1].setEnabled(entry.folder.is_dir())
             cancel.setVisible(busy and job.get("action") == "process")
             if self.entry and self.entry.key == key:
-                self.process_button.setEnabled(not busy and process_allowed)
-                self.csv_button.setEnabled(not busy and process_allowed and self.devices.currentIndex() >= 0)
+                self._detail_reason = reason
+                self._update_detail_label()
+                self.process_button.setEnabled(not process_error)
+                self.process_button.setToolTip(process_error or _PROCESS_HELP)
+                self.csv_button.setEnabled(not export_error and self.devices.currentIndex() >= 0)
+                self.csv_button.setToolTip(export_error or _CSV_HELP)
                 self.cancel_button.setVisible(busy and job.get("action") == "process")
                 self.progress.setVisible(busy)
                 if busy:
@@ -317,16 +341,23 @@ class DataProcessingPage(QWidget):
                         f"{job.get('device') or '后台任务'} · {job.get('stage', '整理数据')} · "
                         f"{job['done']:,}/{job['total']:,} {job.get('unit', '帧')}"
                     )
+        # One asynchronous catalogue refresh per transition, not per row or timer tick.
+        self._refresh_requested.intersection_update(changed)
+        if changed - self._refresh_requested and self.scan_future is None:
+            self._refresh_requested.update(changed)
+            self.refresh()
 
     def poll(self) -> None:
         if self.service.closed:
             self.timer.stop()
             return
+        rebuilt = False
         if self.scan_future is not None and self.scan_future.done():
             task, self.scan_future = self.scan_future, None
             try:
                 self.entries = task.result()
                 self.rebuild()
+                rebuilt = True
                 if self.pending_destination is not None:
                     target = next((e for e in self.entries if e.folder == self.pending_destination), None)
                     if target:
@@ -365,15 +396,15 @@ class DataProcessingPage(QWidget):
                 if self.entry and self.stack.currentIndex() == 1:
                     self.show_device()
             except Exception as exc:
-                self.message.setText(str(exc))
+                self.message.setText(f"上次操作失败 · {exc}")
             self.refresh()
         self.operations = remaining
-        if self.isVisible():
+        if self.isVisible() and not rebuilt:
             self.update_states()
 
     def open_entry(self, entry: RecordingEntry) -> None:
         self.entry = entry
-        self.detail_label.setText(f"{entry.name}\n采集开始：{entry.started} · {len(entry.devices)} 台设备")
+        self._detail_reason = ""
         self.detail_label.setToolTip(str(entry.folder))
         self.devices.blockSignals(True)
         self.devices.clear()
@@ -428,15 +459,21 @@ class DataProcessingPage(QWidget):
             category = {"spectrum": "spectrum_analyzer", "voltage": "oscilloscope"}.get(quantity or "", "")
             self.open_device_requested.emit(device_id, channel if type(channel) is int else None, category)
 
+    def _update_detail_label(self) -> None:
+        if self.entry is None or self.devices.currentIndex() < 0:
+            return
+        notice = self._detail_reason or self.entry.devices[self.devices.currentIndex()].warning
+        self.detail_label.setText(
+            f"{self.entry.name}\n采集开始：{self.entry.started} · {len(self.entry.devices)} 台设备"
+            + (f"\n采集提示：{notice}" if notice else "")
+        )
+
     def show_device(self) -> None:
         if self.entry is None or self.devices.currentIndex() < 0:
             self.open_device_button.setEnabled(False)
             return
         device = self.entry.devices[self.devices.currentIndex()]
-        self.detail_label.setText(
-            f"{self.entry.name}\n采集开始：{self.entry.started} · {len(self.entry.devices)} 台设备"
-            + (f"\n采集提示：{device.warning}" if device.warning else "")
-        )
+        self._update_detail_label()
         self.open_device_button.setEnabled(bool(self.selected_device_id()))
         try:
             result = current_result(result_home(self.entry.folder, device))
@@ -444,8 +481,11 @@ class DataProcessingPage(QWidget):
                 self.viewer.open_result(result)
             else:
                 outcomes = self.service.snapshot().get(self.entry.key, {}).get("results", [])
-                error = next((r["error"] for r in outcomes if r["source"] == str(device.folder)), "")
-                self.viewer.clear(device.error or error or "该设备尚无处理结果，点击“处理本次采集”生成。")
+                error = next((r.get("error") for r in outcomes if r.get("source") == str(device.folder)), "")
+                previous = f"上次处理失败 · {error}" if error else ""
+                self.viewer.clear(
+                    device.error or previous or "该设备尚无处理结果。处理完成后会在这里显示图表。"
+                )
         except Exception as exc:
             self.viewer.clear(str(exc))
 
@@ -463,9 +503,9 @@ class DataProcessingPage(QWidget):
     def _run(self, action) -> None:
         try:
             self.operations.append(action())
-            self.update_states()
         except Exception as exc:
-            self.message.setText(str(exc))
+            self.message.setText(f"上次操作失败 · {exc}")
+        self.update_states()
 
     def move_entry(self, entry: RecordingEntry) -> None:
         destination = QFileDialog.getExistingDirectory(

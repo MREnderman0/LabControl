@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import threading
+from contextlib import ExitStack
 from dataclasses import fields
 from pathlib import Path
 from tempfile import TemporaryFile, mkstemp
@@ -240,15 +241,18 @@ class Repository:
     def export(
         self, batch: MeasurementBatch, mode: str | None = None, *, context: SaveContext | None = None
     ) -> Path:
-        from lab_control.domain.instruments import ValidationError
-
         mode = (context.mode if context else GENERAL) if mode is None else mode
         context = context or self.new_save_context(mode, "single_frame", identity=batch.identity)
         context.validate(mode, "single_frame")
-        folder = context.prepare()
-        raw = context.raw_folder
+        with ExitStack() as writing:
+            context.prepare(writing=writing)
+            return self._save_snapshot(batch, context)
+
+    def _save_snapshot(self, batch: MeasurementBatch, context: SaveContext) -> Path:
+        from lab_control.domain.instruments import ValidationError
         from lab_control.storage.layout import atomic_json
 
+        folder, raw = context.folder, context.raw_folder
         summary = {
             "version": 1,
             "binary_done": False,

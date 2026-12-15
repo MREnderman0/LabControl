@@ -356,8 +356,6 @@ def process_device(
 ) -> Path:
     if device.error:
         raise ValueError(device.error)
-    if device.summary.get("binary_done") is False or device.summary.get("analysis_state") == "generating":
-        raise ValueError("记录仍在采集、收尾或转换")
     from lab_control.instruments.registry import DEVICE_DEFINITIONS
 
     definition = DEVICE_DEFINITIONS.get(device.metadata.get("adapter_id", ""))

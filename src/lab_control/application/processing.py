@@ -9,6 +9,7 @@ import shutil
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
@@ -25,9 +26,22 @@ from lab_control.storage.recording_catalog import (
     read_json,
     validate_operation_scope,
 )
-from lab_control.storage.recording_source import check_offline_wals
+from lab_control.storage.recording_guard import check_recording_files
 from lab_control.storage.recording_workers import conversion_cleanup_pending
 from lab_control.storage.repository import Repository
+
+
+@dataclass(frozen=True)
+class HistoryAccess:
+    process_error: str = ""
+    export_error: str = ""
+    manage_error: str = ""
+    warning: str = ""
+    refresh_required: bool = False
+
+    @classmethod
+    def blocked(cls, reason: str) -> HistoryAccess:
+        return cls(process_error=reason, export_error=reason, manage_error=reason)
 
 
 class ProcessingService:
@@ -50,33 +64,52 @@ class ProcessingService:
         with self.lock:
             self.jobs[key].update(values)
 
-    def check_idle(self, entry: RecordingEntry, *, allow_corrupt=False, allow_recovery=False) -> None:
+    def availability(self, entry: RecordingEntry) -> HistoryAccess:
+        """Use the same admission decision for buttons, submission and worker execution."""
         if not entry.folder.is_dir() or linked(entry.folder):
-            raise ValueError("采集目录已不存在或是目录链接，请刷新列表")
+            return HistoryAccess.blocked("采集目录已不存在或是目录链接，请刷新列表")
         if self.active(entry.folder):
-            raise ValueError("此记录正在采集、收尾或转换，请等待完成")
+            return HistoryAccess.blocked("此记录正在采集、收尾或转换，请等待完成")
+        recovery = refresh = False
+        damaged = ""
         for device in entry.devices:
-            if device.error:
-                if allow_corrupt:
-                    continue
-                raise ValueError(device.error)
             if conversion_cleanup_pending(device.folder):
-                raise ValueError("CSV 转换进程仍在退出，暂时不能操作记录")
+                return HistoryAccess.blocked("CSV 转换进程仍在退出，暂时不能操作记录")
+            if device.error:
+                damaged = damaged or device.error
+                continue
             raw = raw_folder(device.folder)
             try:
                 state = read_json(raw / "summary.json", {})
                 if not isinstance(state, dict):
                     raise ValueError("采集摘要不是有效对象")
-            except (OSError, ValueError):
-                if allow_corrupt:
-                    continue  # This device reports failure; the other devices can still be processed.
-                raise
-            if state and (state.get("binary_done") is False or state.get("analysis_state") == "generating"):
-                raise ValueError("记录尚未完成收尾或 CSV 转换，请检查采集状态")
-            if any(raw.glob("segment-*.sqlite3-wal")) and not state.get("binary_done"):
-                if not (allow_corrupt or allow_recovery):
-                    raise ValueError("记录未正常收尾，只允许核实离线副本后处理或另存 CSV")
-                check_offline_wals(raw)
+            except (OSError, ValueError) as exc:
+                damaged = damaged or f"无法读取采集摘要，{exc}"
+                continue
+            try:
+                if check_recording_files(raw, state, device.metadata.get("kind", "")):
+                    recovery = True
+            except (OSError, ValueError) as exc:
+                return HistoryAccess.blocked(str(exc))
+            refresh |= state != device.summary
+        warning = "可离线处理 · 原记录未正常收尾，允许核对和另存 CSV，原件仍受保护" if recovery else ""
+        return HistoryAccess(
+            process_error=damaged if entry.scope != "batch" else "",
+            export_error=damaged,
+            manage_error=damaged or warning,
+            warning=warning,
+            refresh_required=refresh,
+        )
+
+    def check_idle(self, entry: RecordingEntry, *, allow_corrupt=False, allow_recovery=False) -> None:
+        access = self.availability(entry)
+        error = access.manage_error
+        if allow_corrupt:
+            error = access.process_error
+        elif allow_recovery:
+            error = access.export_error
+        if error:
+            raise ValueError(error)
 
     def _submit(self, entry: RecordingEntry, action: str, operation) -> Future:
         with self.lock:

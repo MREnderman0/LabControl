@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ from lab_control.application.processing_figures import generate_pngs
 from lab_control.application.runtime import ApplicationRuntime
 from lab_control.domain.instruments import DeviceIdentity, Measurement, MeasurementBatch
 from lab_control.domain.oscilloscope import COLORS, ScopeDisplay
+from lab_control.storage.analysis import _export_lock
 from lab_control.storage.layout import atomic_json
 from lab_control.storage.paths import BatchSaveContext, SaveContext
 from lab_control.storage.processing import current_result, image_home, process_device, result_home
@@ -313,6 +315,116 @@ def test_history_exposes_gap_and_reexports_selected_device_without_modifying_sou
     assert not list(source.folder.glob("*.csv"))
     (exported,) = tmp_path.glob("*_CSV_*")
     assert (exported / "数据_00001.csv").is_file()
+
+
+def _open_history(qtbot, service, root, scope="single_device"):
+    service.catalog.add_root(root)
+    page = DataProcessingPage(SimpleNamespace(runtime=SimpleNamespace(processing=service), records={}))
+    qtbot.addWidget(page)
+    page.resize(1280, 720)
+    page.show()
+    page.set_scope(scope)
+    qtbot.waitUntil(lambda: len(page.rows) == 1)
+    page.open_entry(next(iter(page.rows.values()))[0])
+    return page
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows sharing flags")
+@pytest.mark.parametrize("finalized", [False, True])
+def test_history_buttons_and_reason_follow_writer_without_manual_refresh(qtbot, service, tmp_path, finalized):
+    source = make_record(tmp_path / "data")
+    if not finalized:
+        (source.raw_folder / "summary.json").unlink()
+    segment = next(source.raw_folder.glob("*.sqlite3"))
+    wal = Path(str(segment) + "-wal")
+    with closing(sqlite3.connect(segment)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA user_version=2")
+        tail = wal.read_bytes()
+    wal.write_bytes(tail)
+    with segment.open("r+b"):
+        page = _open_history(qtbot, service, source.root)
+        key = page.entry.key
+        service.jobs[key] = {"state": "failed", "error": "旧失败原因"}
+        page.update_states()
+        _, item, buttons, _ = page.rows[key]
+        reason = service.availability(page.entry).process_error
+        assert reason and item.text(3) == reason and reason in page.detail_label.text()
+        assert "旧失败原因" not in item.toolTip(3)
+        assert not any(b.isEnabled() for b in buttons[:4]) and buttons[4].isEnabled()
+        assert not page.process_button.isEnabled() and not page.csv_button.isEnabled()
+        assert "点击" not in page.viewer.status.text()
+        assert buttons[0].toolTip() == page.process_button.toolTip() == reason
+        assert page.csv_button.toolTip() == service.availability(page.entry).export_error
+    qtbot.waitUntil(lambda: page.process_button.isEnabled() and page.csv_button.isEnabled())
+    _, item, buttons, _ = page.rows[key]
+    assert buttons[0].isEnabled() and all(b.isEnabled() == finalized for b in buttons[1:4])
+    assert reason not in item.text(3) and reason not in page.detail_label.text()
+    assert "旧失败原因" not in item.text(3)
+    assert buttons[0].toolTip() == page.process_button.toolTip() == "整理数据并自动生成 PNG 图片"
+    if not finalized:
+        state = service.availability(page.entry)
+        assert all(b.toolTip() == state.manage_error for b in buttons[1:4])
+        assert state.warning and state.warning in item.text(3) and state.warning in page.detail_label.text()
+    assert wal.read_bytes() == tail
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows sharing flags")
+def test_history_distinguishes_running_converter_from_abandoned_marker(qtbot, service, tmp_path):
+    source = make_record(tmp_path / "data")
+    summary = source.raw_folder / "summary.json"
+    atomic_json(summary, {**read_json(summary), "analysis_state": "generating"})
+    with _export_lock(source.raw_folder):
+        page = _open_history(qtbot, service, source.root)
+        key = page.entry.key
+        _, item, buttons, _ = page.rows[key]
+        assert not any(b.isEnabled() for b in buttons[:4]) and not page.csv_button.isEnabled()
+        assert "CSV" in item.toolTip(3) and item.toolTip(3) == page.csv_button.toolTip()
+    qtbot.waitUntil(lambda: page.process_button.isEnabled() and page.csv_button.isEnabled())
+    assert not any(b.isEnabled() for b in buttons[1:4])
+    assert "可离线处理" in item.text(3) and "可离线处理" in page.detail_label.text()
+
+
+def test_new_summary_updates_history_and_open_device_once(qtbot, service, tmp_path, monkeypatch):
+    source = make_record(tmp_path / "data")
+    summary = source.raw_folder / "summary.json"
+    original = read_json(summary)
+    summary.unlink()
+    page = _open_history(qtbot, service, source.root)
+    key = page.entry.key
+    assert "缺少采集摘要" in page.entry.devices[0].warning
+    scans = []
+    scan = service.catalog.scan
+
+    def tracked_scan():
+        scans.append(True)
+        return scan()
+
+    monkeypatch.setattr(service.catalog, "scan", tracked_scan)
+    atomic_json(summary, original)
+    qtbot.waitUntil(lambda: page.entry is not None and page.entry.devices[0].summary == original)
+    for _ in range(5):
+        page.poll()
+    assert scans == [True] and page.scan_future is None
+    assert page.stack.currentIndex() == 1 and page.devices.currentIndex() == 0
+    assert "缺少采集摘要" not in page.detail_label.text()
+    assert "缺少采集摘要" not in page.rows[key][1].toolTip(3)
+    assert not page.entries[0].devices[0].warning
+    assert all(b.isEnabled() for b in page.rows[key][2])
+
+
+def test_damage_in_batch_does_not_disable_processing_of_other_members(qtbot, service, tmp_path):
+    root = tmp_path / "data"
+    batch = BatchSaveContext(root)
+    make_record(root, batch=batch)
+    damaged = make_record(root, array=True, batch=batch)
+    atomic_json(damaged.raw_folder / "summary.json", {"committed": -1})
+    page = _open_history(qtbot, service, root, "batch")
+    assert len(page.entry.devices) == 2 and any(d.error for d in page.entry.devices)
+    _, _, buttons, _ = page.rows[page.entry.key]
+    assert page.process_button.isEnabled() and buttons[0].isEnabled()
+    assert not any(b.isEnabled() for b in buttons[1:4])
+    assert not page.csv_button.isEnabled() and page.csv_button.toolTip()
 
 
 def test_navigation_offers_offline_tabs_without_connected_devices(qtbot, tmp_path):

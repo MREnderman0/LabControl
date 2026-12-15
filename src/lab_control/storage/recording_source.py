@@ -3,10 +3,9 @@
 import csv
 import hashlib
 import json
-import os
 import shutil
 import sqlite3
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Iterator
@@ -18,6 +17,8 @@ from lab_control.domain.recording import CaptureIntegrity, capture_warning, reco
 from lab_control.storage.layout import raw_folder
 from lab_control.storage.raw_validation import validate_identity
 from lab_control.storage.recording import read_frames
+from lab_control.storage.recording_guard import check_recording_files, unfinished
+from lab_control.storage.recording_guard import read_only_wal as _read_only_wal
 
 
 def source_warning(device: RecordedDevice, *, rebuilt_csv: bool = False, evidence: dict | None = None) -> str:
@@ -27,9 +28,9 @@ def source_warning(device: RecordedDevice, *, rebuilt_csv: bool = False, evidenc
     warnings = [problem]
     if device.metadata.get("kind") == "continuous" and "committed" not in summary:
         warnings.append("缺少采集摘要，无法核实原始帧总数")
-    elif summary.get("binary_done") is False or summary.get("analysis_state") == "generating":
-        warnings.append("记录尚未完成收尾")
-    elif summary.get("received", summary.get("committed")) != summary.get("committed"):
+    if unfinished(summary):
+        warnings.append("原记录未正常收尾，采集完整性未确认")
+    if summary.get("received", summary.get("committed")) != summary.get("committed"):
         warnings.append("接收和已提交帧数不一致")
     if not rebuilt_csv and summary.get("converted", summary.get("committed")) != summary.get("committed"):
         warnings.append(f"原 CSV 仅转换 {summary.get('converted')}/{summary.get('committed')} 帧")
@@ -162,69 +163,16 @@ def offline_device(folder: Path, metadata: dict[str, Any]) -> RecordedDevice:
         or summary.get("committed", 0) < 0
     ):
         raise ValueError("采集摘要无效，不能确认原始帧数")
-    if metadata.get("source") or metadata.get("derived") or summary.get("binary_done") is False:
+    if metadata.get("source") or metadata.get("derived"):
         raise ValueError("请选择已结束的原始采集记录")
     device = RecordedDevice(folder, metadata, summary)
     source_paths(device)
     return device
 
 
-@contextmanager
-def _read_only_wal(path: Path, *, finalized: bool):
-    """Deny existing and new writer handles while making a private Windows WAL copy."""
-    with ExitStack() as stack:
-        if os.name == "nt":
-            import ctypes
-            from ctypes import wintypes
-
-            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-            create = kernel.CreateFileW
-            create.argtypes = (
-                wintypes.LPCWSTR,
-                wintypes.DWORD,
-                wintypes.DWORD,
-                wintypes.LPVOID,
-                wintypes.DWORD,
-                wintypes.DWORD,
-                wintypes.HANDLE,
-            )
-            create.restype = wintypes.HANDLE
-            close = kernel.CloseHandle
-            close.argtypes = (wintypes.HANDLE,)
-            close.restype = wintypes.BOOL
-            try:
-                for item in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
-                    if item.name.endswith("-shm") and not item.exists():
-                        continue
-                    if item.is_symlink() or not item.is_file():
-                        raise ValueError("原始数据库或旁路文件不可用")
-                    # FILE_SHARE_READ (1) excludes both writers and deletes.
-                    # Use the wide API for the original Unicode pathname, including non-BMP
-                    # characters. Never fall back to copying via an unguarded file handle.
-                    handle = create(str(item.absolute()), 0x80000000, 1, None, 3, 0, None)
-                    if handle == wintypes.HANDLE(-1).value:
-                        raise ctypes.WinError(ctypes.get_last_error())
-                    stack.callback(close, handle)
-            except OSError as exc:
-                if exc.winerror in (2, 3, 206):
-                    raise ValueError(f"原始数据库路径不可用，请核对目录（Windows {exc.winerror}）") from exc
-                if exc.winerror == 5:
-                    raise ValueError("原始数据库拒绝读取，请检查访问权限") from exc
-                raise ValueError("原始数据库仍有活动写入或无法排除写入，请待收尾后重试") from exc
-        elif not finalized:
-            raise ValueError("无法核实原始数据库是否仍有活动写入，请使用 Windows 上的离线副本")
-        yield
-
-
-def check_offline_wals(raw: Path, *, finalized: bool = False) -> None:
-    for wal in raw.glob("segment-*.sqlite3-wal"):
-        with _read_only_wal(wal.with_suffix(".sqlite3"), finalized=finalized):
-            pass
-
-
 def source_paths(device: RecordedDevice) -> tuple[Path, ...]:
     raw = raw_folder(device.folder)
-    check_offline_wals(raw, finalized=bool(device.summary.get("binary_done")))
+    check_recording_files(raw, device.summary, device.metadata.get("kind", ""))
     files = [raw / "recording.json", raw / "summary.json", raw / "acquisition-events.jsonl"]
     if device.metadata.get("kind") == "continuous" and "committed" not in device.summary:
         files += sorted(device.folder.glob("数据_*.csv"))
@@ -283,7 +231,8 @@ def _source_evidence(device: RecordedDevice) -> dict[Path, tuple]:
 def iter_source_frames(device: RecordedDevice) -> Iterator[dict[str, Any]]:
     raw = raw_folder(device.folder)
 
-    before = _source_evidence(device) if any(raw.glob("segment-*.sqlite3-wal")) else None
+    guarded = unfinished(device.summary) or any(raw.glob("segment-*.sqlite3-wal"))
+    before = _source_evidence(device) if guarded else None
     yield from _source_frames(device, raw)
     if before is not None and before != _source_evidence(device):
         raise ValueError("离线恢复期间原始文件发生变化，请等待收尾或使用稳定副本")

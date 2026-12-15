@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -124,7 +126,7 @@ class SaveContext:
         if self.mode != mode or self.kind != kind:
             raise ValidationError("Save context does not match the requested mode/type")
 
-    def prepare(self) -> Path:
+    def prepare(self, *, writing: ExitStack | None = None) -> Path:
         """Reserve a new leaf exclusively. Existing data is never overwritten."""
         folder = self.folder
         if self.require_existing_root and self.export_parent is None:
@@ -161,8 +163,18 @@ class SaveContext:
         }
         if self.identity and not readable_serial(self.identity.serial) and self.resource:
             metadata["resource"] = self.resource
-        with (self.raw_folder / "recording.json").open("x", encoding="utf-8") as stream:
+        # Keep the original write handle through binary and CSV finalization.
+        # A history reader can detect it without creating files or trusting a PID.
+        with ExitStack() as opened:
+            stream = opened.enter_context((self.raw_folder / "recording.json").open("x", encoding="utf-8"))
+            if writing is not None and sys.platform != "win32":
+                import fcntl
+
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             json.dump(metadata, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.flush()
+            if writing is not None:
+                writing.enter_context(opened.pop_all())
         if self.batch:
             register_member(folder, self.batch.batch_id, self.run_id)
         if self.layout_version == 2:

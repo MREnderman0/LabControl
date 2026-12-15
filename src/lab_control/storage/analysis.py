@@ -668,9 +668,11 @@ def convert_analysis(
                     pass
         elif (raw / "snapshot.json").exists() or (raw / "samples.npz").exists():
             if not writer.state["frames"]:
-                snapshot = _snapshot(raw)
-                if inspection:
+                if original is not None and inspection is not None:
+                    (snapshot,) = iter_source_frames(original)
                     inspection.frame(snapshot)
+                else:
+                    snapshot = _snapshot(raw)
                 writer.append(snapshot)
         result = {
             "converted": writer.state["frames"],

@@ -10,6 +10,7 @@ from lab_control.instruments.registry import DEVICE_DEFINITIONS
 from lab_control.storage.layout import raw_folder
 from lab_control.storage.processing import ProcessingCancelled
 from lab_control.storage.recording_catalog import linked, read_device
+from lab_control.storage.recording_guard import unfinished
 from lab_control.storage.recording_source import offline_device, segment_paths, source_segment
 
 
@@ -59,6 +60,8 @@ def check_recording(folder, cancel):
                     result["first"] = result["first"] or stamp
                     result["last"] = stamp
                 result["frames"] += count
+    if unfinished(device.summary):
+        result["warnings"].append("原记录未正常收尾，采集完整性未确认")
     if result["frames"] != device.summary.get("committed"):
         result["warnings"].append("原始帧与提交数不一致或摘要缺失")
     definition = DEVICE_DEFINITIONS.get(device.metadata.get("adapter_id") or "")
