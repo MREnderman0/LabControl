@@ -51,12 +51,21 @@ def test_incomplete_corrupt_cancelled_and_retried_download(tmp_path, monkeypatch
     contents = b"sample setup" * 100
     release = sw.Release(sw.VERSION, "", len(contents), hashlib.sha256(contents).hexdigest())
     cancel = Event()
+    monkeypatch.setattr(sw, "RETRY_DELAYS", (0, 0))
+
+    def full(body):
+        stream = io.BytesIO(body)
+        stream.status = 200
+        stream.headers = {}
+        return stream
+
     for body in (contents[:-1], contents + b"!", b"?" * len(contents)):
-        monkeypatch.setattr(sw, "open_url", lambda _, body=body: io.BytesIO(body))
+        monkeypatch.setattr(sw, "open_url", lambda _, *, byte_range: full(body))
         with pytest.raises(ValueError):
             sw.download_release(release, tmp_path, lambda _: None, cancel)
-        assert not list(tmp_path.iterdir())
-    monkeypatch.setattr(sw, "open_url", lambda _: io.BytesIO(contents))
+        assert all(file.suffix in {".part", ".lock"} for file in tmp_path.iterdir())
+    assert not list(tmp_path.glob("*.part"))
+    monkeypatch.setattr(sw, "open_url", lambda _, *, byte_range: full(contents))
     cancel.set()
     with pytest.raises(ValueError):
         sw.download_release(release, tmp_path, lambda _: None, cancel)

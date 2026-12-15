@@ -99,7 +99,14 @@ def test_dialog_downloads_and_demo_mode_only_verifies(qtbot, tmp_path, monkeypat
         _newer_version(), "第一行\n第二行", len(contents), hashlib.sha256(contents).hexdigest()
     )
     monkeypatch.setattr(sw, "check_release", lambda: release)
-    monkeypatch.setattr(sw, "open_url", lambda _url: io.BytesIO(contents))
+
+    def response(_url, *, byte_range):
+        stream = io.BytesIO(contents)
+        stream.status = 200
+        stream.headers = {"Content-Length": str(len(contents))}
+        return stream
+
+    monkeypatch.setattr(sw, "open_url", response)
     host = _Host(tmp_path)
     qtbot.addWidget(host)
     host.resize(1000, 720)
@@ -271,3 +278,67 @@ def test_stalled_automatic_check_does_not_hold_workstation_shutdown(qtbot, tmp_p
         resume.set()
     qtbot.waitUntil(lambda: not worker.is_alive())
     assert state.release is None and not state.timer.isActive()
+
+
+def test_retry_can_be_cancelled_then_resumed_in_another_window(qtbot, tmp_path, monkeypatch):
+    data = b"update" * 32768
+    release = sw.Release(_newer_version(), "更新说明", len(data), hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(sw, "check_release", lambda: release)
+    monkeypatch.setattr(sw, "RETRY_DELAYS", (20,))
+    requests = []
+
+    def response(_url, *, byte_range):
+        start, end = byte_range
+        requests.append(start)
+        stream = io.BytesIO(data[start : end + 1] if start else data[: len(data) // 2])
+        stream.status = 206
+        stream.headers = {"Content-Range": f"bytes {start}-{end}/{len(data)}"}
+        return stream
+
+    def show():
+        host = _Host(tmp_path)
+        qtbot.addWidget(host)
+        host.resize(853, 460)
+        host.show()
+        state = page.SoftwareUpdates(host)
+        dialog = page.open_update_dialog(host, state)
+        _finish(qtbot, state)
+        return state, dialog
+
+    monkeypatch.setattr(sw, "open_url", response)
+    state, dialog = show()
+    dialog.primary.click()
+    qtbot.waitUntil(lambda: "自动重试" in dialog.message.text())
+    assert state.percent == 50 and state.job.daemon
+    dialog.cancel_button.click()
+    _finish(qtbot, state)
+    assert "保留" in dialog.message.text() and not state.armed
+    dialog.reject()
+    state.shutdown()
+
+    state, dialog = show()
+    assert dialog.primary.text() == "继续下载并安装" and dialog.progress.value() == 50
+    assert dialog.progress.isVisible() and "50%" in dialog.message.text()
+    dialog.primary.click()
+    _finish(qtbot, state)
+    assert requests == [0, len(data) // 2]
+    assert state.state == "ready" and not state.armed
+    assert state.package.read_bytes() == data
+    state.shutdown()
+
+
+def test_changing_only_notes_preserves_verified_package(qtbot, tmp_path, monkeypatch):
+    host = _Host(tmp_path)
+    qtbot.addWidget(host)
+    state = page.SoftwareUpdates(host)
+    version = _newer_version()
+    state.release = sw.Release(version, "初始说明", 12, "a" * 64)
+    package = tmp_path / state.release.filename
+    state.package = package
+    updated = sw.Release(version, "新版说明", 12, "a" * 64)
+    monkeypatch.setattr(sw, "check_release", lambda: updated)
+    state.check()
+    _finish(qtbot, state)
+    assert state.state == "ready" and state.release == updated
+    assert state.package == package
+    state.shutdown()

@@ -1,6 +1,6 @@
 """Desktop software updates: brand version chip, background checks and the update dialog.
 
-Checks and downloads run on one background thread and never touch instrument sessions. Automatic
+Checks and downloads run in the background and never touch instrument sessions. Automatic
 checks are rare (once shortly after start, then every few hours) and only run in the real-device
 workstation; the dialog can always check on demand.
 """
@@ -11,6 +11,7 @@ import os
 import subprocess
 import threading
 import time
+from functools import partial
 from urllib.error import HTTPError, URLError
 
 from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
@@ -91,6 +92,7 @@ class SoftwareUpdates(QObject):
     changed = Signal()
     _finished = Signal(str, object, object)
     _progress = Signal(int)
+    _retrying = Signal(str)
 
     def __init__(self, window, *, automatic: bool | None = None) -> None:
         super().__init__(window)
@@ -102,6 +104,8 @@ class SoftwareUpdates(QObject):
         self.error = ""
         self.notice = ""
         self.percent = 0
+        self.resume_at: int | None = None
+        self.retry_message = ""
         self.checked_at: float | None = None
         self.armed = False
         self.job: threading.Thread | None = None
@@ -109,6 +113,7 @@ class SoftwareUpdates(QObject):
         self._closed = threading.Event()
         self._finished.connect(self._done)
         self._progress.connect(self._on_progress)
+        self._retrying.connect(self._on_retry)
         self.automatic = automatic_checks_enabled(window.runtime) if automatic is None else automatic
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -160,11 +165,9 @@ class SoftwareUpdates(QObject):
                 except RuntimeError:
                     pass
 
-        # Checks are read-only. A stalled network read must never hold the process open.
-        # Downloads finish removing their temporary file on cancellation.
-        self.job = threading.Thread(
-            target=run, name=f"software-update-{operation}", daemon=operation == "check"
-        )
+        # A stalled socket must not hold the workstation open. Only a contiguous
+        # prefix is written and the next process revalidates the completed file.
+        self.job = threading.Thread(target=run, name=f"software-update-{operation}", daemon=True)
         self.job.start()
         self.changed.emit()
 
@@ -174,6 +177,22 @@ class SoftwareUpdates(QObject):
                 self._progress.emit(percent)
             except RuntimeError:
                 pass
+
+    def _emit_retry(self, message: str) -> None:
+        if not self._closed.is_set() and isValid(self):
+            try:
+                self._retrying.emit(message)
+            except RuntimeError:
+                pass
+
+    def _on_retry(self, message: str) -> None:
+        if self.state == "downloading" and not self._closed.is_set():
+            self.retry_message = message
+            self.changed.emit()
+
+    @property
+    def download_folder(self):
+        return self.host.runtime.repository.root / "maintenance" / "software-updates"
 
     def check(self) -> None:
         if self._closed.is_set() or self.armed:
@@ -198,21 +217,26 @@ class SoftwareUpdates(QObject):
             self.apply()
             return
         self.cancel = threading.Event()
-        self.state, self.percent, self.error, self.notice = "downloading", 0, "", ""
+        self.state, self.percent, self.error, self.notice = "downloading", self.resume_at or 0, "", ""
+        self.retry_message = ""
         self._submit(
             "download",
-            updates.download_release,
+            partial(updates.download_release, retry=self._emit_retry),
             self.release,
-            self.host.runtime.repository.root / "maintenance" / "software-updates",
+            self.download_folder,
             self._emit_progress,
             self.cancel,
         )
 
     def cancel_download(self) -> None:
         self.cancel.set()
+        self.changed.emit()
 
     def _on_progress(self, percent: int) -> None:
-        if not self._closed.is_set() and self.state == "downloading" and percent != self.percent:
+        if self._closed.is_set() or self.state != "downloading":
+            return
+        if percent != self.percent or self.retry_message:
+            self.retry_message = ""
             self.percent = percent
             self.changed.emit()
 
@@ -232,12 +256,17 @@ class SoftwareUpdates(QObject):
                     self.state = "failed"
             elif updates.version_key(result.version) > updates.version_key(updates.VERSION):
                 self.latest = result.version
-                if self.release != result:
-                    self.release, self.package = result, None
+                if self.release is None or self.release.artifact != result.artifact:
+                    self.package = None
                     self.notice = ""
+                self.release = result
+                self.resume_at = (
+                    updates.resume_percent(self.download_folder, result) if self.package is None else None
+                )
                 self.state = "ready" if self.package is not None else "available"
             else:
                 self.release = self.package = None
+                self.resume_at = None
                 self.notice = ""
                 self.latest = updates.VERSION
                 self.state = "current"
@@ -245,8 +274,12 @@ class SoftwareUpdates(QObject):
         elif self.cancel.is_set() or error is not None:
             self.package = None
             self.state = "available"
+            self.resume_at = updates.resume_percent(self.download_folder, self.release)
             self.error = "下载已取消。" if self.cancel.is_set() else failure_text(error, "下载")
+            if self.resume_at is not None:
+                self.error += f"已保留 {self.resume_at}% 的下载进度。"
         else:
+            self.resume_at = None
             self.package = result
             self.state = "ready"
             self.apply()
@@ -497,7 +530,7 @@ class UpdateDialog(QDialog):
         elif state == "ready":
             self.status.set("可以安装", "ok", icon="check")
         elif available:
-            self.status.set("有可用更新", "ok", icon="upgrade")
+            self.status.set("可继续下载" if u.resume_at is not None else "有可用更新", "ok", icon="upgrade")
         elif state == "current":
             self.status.set("已是最新", "neutral", icon="check")
         elif state == "failed":
@@ -508,8 +541,8 @@ class UpdateDialog(QDialog):
             self.notes_title.setText(f"v{release.version} 更新说明")
             self.notes.setText(release.notes.strip() or "本次发布没有附带说明。")
         self.notes_box.setVisible(available)
-        self.progress.setVisible(state == "downloading")
-        self.progress.setValue(u.percent)
+        self.progress.setVisible(state == "downloading" or u.resume_at is not None)
+        self.progress.setValue(u.percent if state == "downloading" else u.resume_at or 0)
         text, kind = self._message()
         self.message.setText(text)
         self.message.setVisible(bool(text))
@@ -522,9 +555,11 @@ class UpdateDialog(QDialog):
         checking = u.busy and state != "downloading"
         self.check_button.setText("正在检查…" if checking else "检查更新")
         self.cancel_button.setVisible(state == "downloading")
+        self.cancel_button.setEnabled(not u.cancel.is_set())
         self.primary.setVisible(available and state != "downloading")
         self.primary.setEnabled(not u.busy)
-        self.primary.setText("立即安装" if u.package is not None else "下载并安装")
+        download_label = "继续下载并安装" if u.resume_at is not None else "下载并安装"
+        self.primary.setText("立即安装" if u.package is not None else download_label)
         if release is not None:
             self.notes_scroll.setMaximumHeight(
                 min(200, max(48, self.notes.heightForWidth(self.card.width() - 72) + 4))
@@ -537,7 +572,13 @@ class UpdateDialog(QDialog):
         if u.notice:
             return u.notice, "warn"
         if u.state == "downloading":
+            if u.cancel.is_set():
+                return "正在取消下载，已收到的部分会保留。", ""
+            if u.retry_message:
+                return u.retry_message, "warn"
             return "正在下载安装包。下载在后台进行，可关闭此窗口继续工作。", ""
+        if u.resume_at is not None:
+            return f"已下载 {u.resume_at}%。校验通过后会安装并重启。请先停止采集并断开设备。", ""
         if u.state == "available":
             return "安装前请先停止采集、完成写盘并断开设备；安装完成后自动重新启动。", ""
         return "", ""
