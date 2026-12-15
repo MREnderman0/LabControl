@@ -100,13 +100,17 @@ def stage_offline_packages(target: Path, components, caches=None) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release", action="store_true")
+    channel = parser.add_mutually_exclusive_group()
+    channel.add_argument("--release", action="store_true")
+    channel.add_argument("--prerelease", action="store_true", help="Online application only, no drivers")
     parser.add_argument("--distribution", choices=("online", "offline"), default="online")
     parser.add_argument("--cache", type=Path, action="append")
     parser.add_argument("--component", action="append", default=[])
     parser.add_argument("--model", action="append", default=[])
     parser.add_argument("--output", type=Path, help="New output directory; existing builds are preserved")
     args = parser.parse_args()
+    if args.prerelease and (args.distribution != "online" or args.cache or args.component or args.model):
+        parser.error("Prereleases cannot include offline materials, caches or component selections")
     output = (args.output or ROOT / "dist" / args.distribution).resolve()
     if (output / "LabControl").exists():
         parser.error("Output already exists; use --output with a new directory to preserve this build")
@@ -120,13 +124,13 @@ def main() -> int:
     components = explicit or default_components(manifest)
     deployment_check = check(
         ROOT,
-        release=args.release,
+        release=args.release or args.prerelease,
         caches=args.cache,
         distribution=args.distribution,
         selected=components if args.distribution == "offline" else (),
     )
     print(json.dumps(deployment_check, ensure_ascii=False, indent=2))
-    if not deployment_check["passed"]:
+    if deployment_check["errors"] or (not deployment_check["passed"] and not args.prerelease):
         return 1
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     if args.distribution == "offline":
@@ -158,6 +162,7 @@ def main() -> int:
         "kind": "release_manifest",
         "source_sha256": source_sha256(ROOT / "src/lab_control"),
         "release_ready": args.release,
+        "prerelease": args.prerelease,
         "deployment_check": deployment_check,
         "distribution": args.distribution,
         "selected_components": components if args.distribution == "offline" else explicit,

@@ -33,7 +33,9 @@ def protect(data, *, decrypt=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--init-key", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--init-key", action="store_true")
+    action.add_argument("--prerelease", action="store_true", help="Sign only a checked online prerelease")
     parser.add_argument("--installer", type=Path)
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--smoke-report", type=Path)
@@ -46,7 +48,12 @@ def main():
         if args.installer.name != Release(VERSION, "", 0, "").filename:
             parser.error("Installer name must match the desktop release")
         try:
-            digest = verify_installer(args.installer, args.bundle, args.smoke_report, VERSION)
+            digest = verify_installer(
+                args.installer, args.bundle, args.smoke_report, VERSION, prerelease=args.prerelease
+            )
+            notes = args.notes.read_text("utf-8")
+            if args.prerelease and "预发布" not in notes.split("\n", 1)[0]:
+                parser.error("Identify the prerelease in the first line of the update notes")
         except (OSError, ValueError, KeyError) as exc:
             parser.error(str(exc))
     secret = Path(os.environ["LOCALAPPDATA"]) / "LabControlPublisher" / "graphite.key.dpapi"
@@ -67,7 +74,7 @@ def main():
         schema=1,
         target="windows-x64",
         version=VERSION,
-        notes=args.notes.read_text("utf-8"),
+        notes=notes,
         bytes=args.installer.stat().st_size,
         sha256=digest,
     )

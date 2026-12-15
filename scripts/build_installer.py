@@ -29,7 +29,9 @@ def main():
     args.add_argument("bundle", type=Path)
     args.add_argument("output", type=Path)
     args.add_argument("--compiler", type=Path)
-    args.add_argument("--release", action="store_true", help="Produce a signable installer")
+    channel = args.add_mutually_exclusive_group()
+    channel.add_argument("--release", action="store_true", help="Produce a signable installer")
+    channel.add_argument("--prerelease", action="store_true", help="Online application prerelease")
     args.add_argument("--smoke-report", type=Path, help="Frozen report from check_desktop.py")
     options = args.parse_args()
     bundle = options.bundle.resolve(strict=True)
@@ -40,12 +42,13 @@ def main():
     )
     if metadata.get("software_version") != VERSION or metadata.get("target") != "windows-x64":
         args.error("Bundle version or architecture does not match this installer")
-    if options.release != bool(options.smoke_report):
-        args.error("Use --release and --smoke-report together for a signable installer")
+    signable = options.release or options.prerelease
+    if signable != bool(options.smoke_report):
+        args.error("A signable installer needs a release channel and --smoke-report together")
     evidence = None
-    if options.release:
+    if signable:
         try:
-            evidence = release_evidence(bundle, options.smoke_report, VERSION)
+            evidence = release_evidence(bundle, options.smoke_report, VERSION, prerelease=options.prerelease)
         except (OSError, ValueError, KeyError) as exc:
             args.error(str(exc))
     default_compiler = (
@@ -64,9 +67,9 @@ def main():
         args.error("The inventoried NSIS compiler is v3.13")
     options.output.mkdir(parents=True, exist_ok=True)
     setup = options.output.resolve() / Release(VERSION, "", 0, "").filename
-    if not options.release:
+    if not signable:
         setup = setup.with_suffix(".test.exe")
-    if setup.exists() or setup.with_suffix(".release.json").exists():
+    if setup.exists() or any(setup.with_suffix(s).exists() for s in (".release.json", ".prerelease.json")):
         args.error("Output exists; choose a new build directory")
     temp = ROOT / ".temp"
     temp.mkdir(exist_ok=True)
@@ -127,7 +130,7 @@ def main():
     if evidence is not None:
         if bundle_digest(bundle) != evidence["bundle_sha256"]:
             raise ValueError("Bundle changed while compiling the installer")
-        with setup.with_suffix(".release.json").open("x", encoding="utf-8") as stream:
+        with setup.with_suffix(f".{evidence['channel']}.json").open("x", encoding="utf-8") as stream:
             json.dump({**evidence, "installer_sha256": sha}, stream, indent=2)
     (setup.parent / "SHA256SUMS.txt").write_text(f"{sha}  {setup.name}\n", encoding="ascii")
     print(setup)

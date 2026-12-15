@@ -53,7 +53,7 @@ def software_environment() -> dict[str, str]:
     return environment
 
 
-def desktop_commands(python: Path, output: Path) -> list[list[str]]:
+def desktop_commands(python: Path, output: Path, *, prerelease: bool = False) -> list[list[str]]:
     uv = python.with_name("uv.exe" if os.name == "nt" else "uv")
     return [
         [
@@ -72,6 +72,7 @@ def desktop_commands(python: Path, output: Path) -> list[list[str]]:
         [
             str(python),
             "scripts/build_desktop.py",
+            *(["--prerelease"] if prerelease else []),
             "--distribution",
             "online",
             "--output",
@@ -119,15 +120,18 @@ def main() -> int:
     parser.add_argument(
         "--desktop", action="store_true", help="Also build and check an offline wheel and directory EXE"
     )
+    parser.add_argument("--prerelease", action="store_true", help="Check the online application prerelease")
     parser.add_argument("--report", type=Path, help="New JSON report path; existing reports are preserved")
     args = parser.parse_args()
+    if args.prerelease and not args.desktop:
+        parser.error("--prerelease requires --desktop")
     python = ROOT / ".venv-dev" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     selected = args.only or GROUPS
     plan = commands(python)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     output = ROOT / ".temp/checks" / run_id
     if args.desktop:
-        plan["desktop"] = desktop_commands(python, output / "desktop")
+        plan["desktop"] = desktop_commands(python, output / "desktop", prerelease=args.prerelease)
         selected = (*selected, "desktop")
     if args.list:
         print(json.dumps({group: plan[group] for group in selected}, ensure_ascii=False, indent=2))

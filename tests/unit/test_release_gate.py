@@ -72,6 +72,149 @@ def release(tmp_path, monkeypatch):
     return gate, bundle, report
 
 
+def _refresh_bundle_report(gate, bundle, report, **manifest_changes):
+    # Rescan the mutated fixture so a stale fingerprint cannot mask a missing policy check.
+    manifest = bundle / gate.MANIFEST
+    if manifest_changes:
+        metadata = json.loads(manifest.read_text("utf-8"))
+        metadata.update(manifest_changes)
+        manifest.write_text(json.dumps(metadata), encoding="utf-8")
+    smoke = json.loads(report.read_text("utf-8"))
+    smoke["bundle_sha256"] = gate.bundle_digest(bundle)
+    report.write_text(json.dumps(smoke), encoding="utf-8")
+
+
+@pytest.fixture
+def prerelease(release, tmp_path, monkeypatch):
+    gate, bundle, report = release
+    (tmp_path / "scripts").mkdir()
+    for name in (
+        "maintenance-common.ps1",
+        "repair_53100a_driver.ps1",
+        "ensure_vc_runtime.ps1",
+        "launch-kplusk-config.ps1",
+    ):
+        contents = f"# {name}".encode()
+        (tmp_path / "scripts" / name).write_bytes(contents)
+        (bundle / "maintenance" / name).write_bytes(contents)
+    strict = {
+        "schema_version": 1,
+        "mode": "release",
+        "distribution": "online",
+        "errors": [],
+        "pending": {"example": ["validation not verified"]},
+        "passed": False,
+    }
+
+    def check(root, *, release, distribution, selected, caches):
+        assert root == tmp_path and release and distribution == "online" and not selected
+        assert caches == (bundle / "maintenance/packages",)
+        return strict
+
+    monkeypatch.setattr(gate, "check", check)
+    _refresh_bundle_report(
+        gate,
+        bundle,
+        report,
+        release_ready=False,
+        prerelease=True,
+        selected_components=[],
+        deployment_check=strict,
+    )
+    return gate, bundle, report, strict
+
+
+def test_online_prerelease_requires_its_own_installer_evidence(prerelease, tmp_path):
+    gate, bundle, report, strict = prerelease
+    proof = gate.release_evidence(bundle, report, "1.0.0", prerelease=True)
+    assert proof["channel"] == "prerelease" and strict["pending"] and not strict["passed"]
+    installer = tmp_path / "setup.exe"
+    installer.write_bytes(b"fake installer")
+    digest = gate.sha256(installer)
+    evidence = json.dumps(dict(proof, installer_sha256=digest))
+    installer.with_suffix(".release.json").write_text(evidence, encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        gate.verify_installer(installer, bundle, report, "1.0.0", prerelease=True)
+    installer.with_suffix(".prerelease.json").write_text(evidence, encoding="utf-8")
+    assert gate.verify_installer(installer, bundle, report, "1.0.0", prerelease=True) == digest
+    with pytest.raises(ValueError):
+        gate.verify_installer(installer, bundle, report, "1.0.0")
+    installer.write_bytes(b"other installer")
+    with pytest.raises(ValueError):
+        gate.verify_installer(installer, bundle, report, "1.0.0", prerelease=True)
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_prerelease_rejects_ordinary_development_and_release_bundles(release, ready):
+    gate, bundle, report = release
+    _refresh_bundle_report(gate, bundle, report, release_ready=ready, selected_components=[])
+    with pytest.raises(ValueError):
+        gate.release_evidence(bundle, report, "1.0.0", prerelease=True)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"prerelease": False},
+        {"release_ready": True},
+        {"distribution": "offline"},
+        {"selected_components": ["example"]},
+        {"deployment_check": {"passed": True}},
+    ],
+)
+def test_prerelease_rejects_invalid_manifest(prerelease, changes):
+    gate, bundle, report, _ = prerelease
+    _refresh_bundle_report(gate, bundle, report, **changes)
+    with pytest.raises(ValueError):
+        gate.release_evidence(bundle, report, "1.0.0", prerelease=True)
+
+
+@pytest.mark.parametrize("change", ["errors", "pending", "source", "smoke", "bundle"])
+def test_prerelease_rechecks_sources_deployment_and_smoke(prerelease, tmp_path, change):
+    gate, bundle, report, strict = prerelease
+    if change == "errors":
+        strict["errors"].append("invalid inventory")
+        _refresh_bundle_report(gate, bundle, report, deployment_check=strict)
+    elif change == "pending":
+        strict["pending"]["example"].append("redistribution not verified")
+    elif change == "source":
+        (tmp_path / "src/lab_control/module.py").write_bytes(b"# changed")
+    elif change == "smoke":
+        smoke = json.loads(report.read_text("utf-8"))
+        report.write_text(json.dumps(dict(smoke, passed=False)), encoding="utf-8")
+    else:
+        (bundle / "LabControl.exe").write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        gate.release_evidence(bundle, report, "1.0.0", prerelease=True)
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "maintenance/packages/setup.exe",
+        "maintenance/extra.txt",
+        "maintenance/ensure_vc_runtime.ps1",
+        "_internal/driver/Setup.EXE",
+        "_internal/driver/driver.inf",
+        "_internal/driver/device.sys",
+        "_internal/driver/installer.msi",
+        "_internal/driver/runtime.zip",
+        "_internal/base_library.zip",
+        "_internal/inventory.sqlite3",
+        "_internal/config/record-on-connect.json",
+        "user-data.sqlite3",
+    ],
+)
+def test_online_prerelease_rejects_unexpected_files_even_after_smoke(prerelease, relative):
+    gate, bundle, report, _ = prerelease
+    path = bundle / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"unapproved payload")
+    _refresh_bundle_report(gate, bundle, report)
+    with pytest.raises(ValueError):
+        gate.release_evidence(bundle, report, "1.0.0", prerelease=True)
+
+
 def test_only_exact_release_installer_can_be_signed(release, tmp_path):
     gate, bundle, report = release
     installer = tmp_path / "setup.exe"
