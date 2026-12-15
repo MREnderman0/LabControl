@@ -150,6 +150,29 @@ class DeviceDefinition:
     # Local watch rows can consume existing frames without advertising a remote metric.
     watch_only_profiles: tuple[MetricProfile, ...] = ()
     advertised_socket_port: Callable[[str, Callable[[str, str], bytes]], int | None] | None = None
+    # A controller/bridge address is not necessarily the instrument's address.
+    fixed_endpoint: bool = False
+
+    @property
+    def supports_network_relocation(self) -> bool:
+        """Only a standard read-only SCPI ID or a model-owned LAN probe may follow a host."""
+        if (
+            self.fixed_endpoint
+            or self.discovery_enumeration_only
+            or self.discovery_connection_only_transports
+        ):
+            return False
+        if self.discovery_lan_config or self.readonly_probe:
+            return True
+        return bool(
+            self.profile
+            and self.profile.identity_query == "*IDN?"
+            and not self.identity_requires_adapter
+            and not self.serial_driver_managed
+            and not self.factory
+            and not self.transport_factory
+            and not self.transport_adapter
+        )
 
     def matches_manual_port(self, descriptor: dict[str, Any]) -> bool:
         if self.bound_usb_instance:

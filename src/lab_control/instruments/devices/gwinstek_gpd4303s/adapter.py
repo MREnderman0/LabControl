@@ -5,7 +5,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Any
 
-from lab_control.domain.connections import ConnectionConfig
+from lab_control.domain.connections import ConnectionConfig, network_host
 from lab_control.domain.instruments import (
     ApplyResult,
     Capability,
@@ -99,6 +99,10 @@ class Gpd4303sAdapter(ScpiAdapter):
     connection_commands = ("REMOTE",)
 
     def __init__(self, transport: Transport, profile: Profile, config: ConnectionConfig):
+        # REMOTE is required before IDN on this serial instrument. A guessed LAN
+        # endpoint must never receive it, including from a stale VISA configuration.
+        if config.transport in {"tcp", "vicp"} or network_host(config.resource):
+            raise DeviceError("GPD-4303S 需要指定串口，禁止向网络地址发送 REMOTE", "invalid_parameter")
         super().__init__(PacedTransport(transport), profile, config)
         self.correlated: dict[str, float] = {}
         self.status: dict[str, Any] = {}

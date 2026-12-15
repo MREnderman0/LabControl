@@ -70,7 +70,10 @@ def parse_frequency_report(report: Any) -> FrequencyReport | None:
         return None
     if report_type == RT_ERROR:
         text = getattr(report, "get_error_text", lambda: "K+K report error")() or "K+K report error"
-        raise DeviceError(str(text), "device_error")
+        # Only explicit link loss is recoverable. Measurement and other vendor
+        # errors must not cause the session manager to reconnect implicitly.
+        dropped = str(text).strip().casefold() in {"device disconnected", "connection lost"}
+        raise DeviceError(str(text), "disconnected" if dropped else "device_error")
     if report_type != RT_DOUBLE:
         return None
     header = int(report.get_header())

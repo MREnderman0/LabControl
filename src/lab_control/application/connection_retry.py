@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Callable
 
 from lab_control.application.acquisition_recovery import require_present, retry_delay
 from lab_control.application.connection_evidence import EndpointBinding
+from lab_control.discovery.addresses import can_recheck_network_conflict, matches_lease_observation
 from lab_control.domain.connections import network_host
 from lab_control.domain.instruments import DeviceError, DeviceIdentity
 from lab_control.instruments.registry import requires_manual_connection
@@ -48,6 +49,7 @@ class Intent:
     disconnecting: bool = False
     cleanup_only: bool = False
     awaiting_presence: bool = False
+    recheck_binding: tuple[str, str] | None = None
     serial_detached: bool = False
     resource: str = ""
     discovery_run: str = ""
@@ -369,8 +371,9 @@ class ConnectionRetry:
             if EndpointBinding.saved(record) != pinned:
                 raise DeviceError("设备绑定在枚举后发生变化，请核对后重新连接", "identity_conflict")
         item.resource = record["config"]["resource"]
-        if item.attempts and network_host(item.resource) and app.hardware:
-            app.network_recovery.refresh_unconnected(record)
+        item.recheck_binding = None
+        if can_recheck_network_conflict(record):
+            item.recheck_binding = record["identityKey"], record["dhcpBinding"]["mac"]
         if item.expected is None:
             known = record.get("identity") or {}
             item.binding = EndpointBinding.saved(record)
@@ -470,7 +473,12 @@ class ConnectionRetry:
         for result in report["items"]:
             key = result.get("device_id")
             row = records.get(key)
-            if not row or row.get("identityConflict") or row.get("discoveryState") == "conflict":
+            if (
+                not row
+                or row.get("identityConflict")
+                or row.get("discoveryState") == "conflict"
+                or result.get("identityRecheckPending")
+            ):
                 continue
             resource = result["resource"]
             # A model-only reply cannot authorize migration. Only the explicitly
@@ -525,9 +533,21 @@ class ConnectionRetry:
             if not (identified or binding) or requires_manual_connection(row.get("adapterId", "")):
                 continue
             run = report.get("id") or row.get("scanRunId") or resource
-            self._wake_verified(key, resource, run, binding)
+            resolved = None
+            if identified and row.get("dhcpBinding") and row.get("identityKey"):
+                mac = row["dhcpBinding"].get("mac")
+                entry = row.get("candidates", {}).get(resource, {})
+                if (
+                    mac
+                    and entry.get("verifiedIdentityKey") == row["identityKey"]
+                    and entry.get("verifiedScanRunId") == run
+                    and not entry.get("retired")
+                    and matches_lease_observation(entry, run, row["identityKey"], mac)
+                ):
+                    resolved = row["identityKey"], mac
+            self._wake_verified(key, resource, run, binding, resolved)
 
-    def _wake_verified(self, key, resource, run, binding):
+    def _wake_verified(self, key, resource, run, binding, resolved=None):
         """Allow one early attempt per new scan, including recovery at the same address."""
         with self.condition:
             item = self.intents.get(key)
@@ -535,7 +555,14 @@ class ConnectionRetry:
                 return
             if binding and (not item or item.binding != binding):
                 return
-            blocked = bool(item and item.phase == "blocked" and item.code == "resource_busy")
+            # Only a freshly cleared historical conflict can wake a blocked identity
+            # intent. An incorrect identity read during an open still requires review.
+            rechecked = bool(item and resolved and item.recheck_binding == resolved)
+            blocked = bool(
+                item
+                and item.phase == "blocked"
+                and (item.code == "resource_busy" or (item.code == "identity_conflict" and rechecked))
+            )
         if blocked or binding:
             state = self._state(key)
             if (state and state.get("resourceReleaseState") != "released") or self.runtime.leases.owner(
@@ -550,7 +577,12 @@ class ConnectionRetry:
                     and not self.closed
                     and not item.disconnecting
                     and item.phase == "blocked"
-                    and item.code == "resource_busy"
+                    and (
+                        item.code == "resource_busy"
+                        or (
+                            item.code == "identity_conflict" and resolved and item.recheck_binding == resolved
+                        )
+                    )
                     and item.discovery_run != run
                     and not (item.future and not item.future.done())
                 ):

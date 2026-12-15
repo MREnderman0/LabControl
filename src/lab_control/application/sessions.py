@@ -19,6 +19,7 @@ from lab_control.application.leases import ResourceLeases, connection_claims
 from lab_control.application.recorded_acquisition import RecordedAcquisitionRunner
 from lab_control.application.recordings import retain_recording
 from lab_control.application.session_operations import SessionOperations
+from lab_control.domain.connections import network_host
 from lab_control.domain.instruments import (
     AcquisitionRequest,
     ApplyResult,
@@ -85,6 +86,8 @@ class DeviceSession:
     cleanup_handle: Any = None
     cleanup_only: bool = False
     cleanup_claims: set[str] = field(default_factory=set)
+    detached_host: str = ""
+    route_mac: str = ""
     resource_state: str = "held"
     active_task: str = ""
     background_read: bool = False
@@ -854,6 +857,10 @@ class SessionManager:
     def require_session_leases(self, session: DeviceSession) -> None:
         """Never reopen a released or partially owned session, including implicit recovery."""
         claims = connection_claims(session.config)
+        if session.detached_host and session.adapter is None and session.identity and session.identity.key:
+            # A verified IP exchange releases only that LAN endpoint while disconnected.
+            # Every reopen must acquire the full target before constructing a new handle.
+            claims = tuple(r for r in claims if network_host(r) != session.detached_host)
         if session.identity and session.identity.key:
             claims += (
                 f"identity:{session.identity.key}",

@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-from lab_control.domain.connections import ConnectionConfig
+from lab_control.domain.connections import ConnectionConfig, network_host
 from lab_control.domain.instruments import (
     CapabilitySet,
     DeviceError,
@@ -120,10 +120,11 @@ def default_transport_for(config: ConnectionConfig, runtime: VisaRuntime) -> Tra
         if endpoint.scheme == "tcp" and endpoint.hostname and endpoint.path in ("", "/"):
             host, port = endpoint.hostname, endpoint.port or 5025
         else:
-            match = re.fullmatch(r"TCPIP\d*::([^:]+)::(\d+)::SOCKET", config.resource, re.I)
-            if not match:
+            match = re.fullmatch(r"TCPIP\d*::(?:\[[^]]+\]|[^:]+)::(\d+)::SOCKET", config.resource, re.I)
+            host = network_host(config.resource)
+            if not match or not host:
                 raise DeviceError("Use tcp://host:port or TCPIP::host::port::SOCKET", "invalid_parameter")
-            host, port = match[1], int(match[2])
+            port = int(match[1])
         return ScpiSocketTransport(
             host,
             port,

@@ -10,7 +10,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from lab_control.discovery.addresses import can_recheck_network_conflict
+from lab_control.discovery.addresses import can_recheck_network_conflict, conflict_hosts
 from lab_control.domain.connections import canonical_resource, network_host
 from lab_control.domain.instruments import DeviceError
 
@@ -53,11 +53,15 @@ class DiscoveryChanges:
             ):
                 host = network_host(candidate.config.resource)
                 if host:
-                    self.retry_hosts.setdefault(host, (0, time.monotonic() + 5))
+                    self.retry_hosts[host] = (0, time.monotonic() + 5)
 
     def resolved(self, report):
         with self.lock:
             for item in report["items"]:
+                # A successful reply from a duplicate address is not a
+                # successful resolution. Retain the finite arrival retries.
+                if item.get("identityRecheckPending"):
+                    continue
                 if item.get("reason") in {"identified", "cached_active_session"} or item.get("errorCode") in {
                     "identity_conflict",
                     "model_mismatch",
@@ -125,6 +129,21 @@ class DiscoveryChanges:
                 or network_host(candidate.config.resource) in due
                 or (name == "static_addresses" and key[1] in static_due)
             }
+        # If the OLD advertisement vanishes but the NEW lease stays the same,
+        # there is no arrival. Re-probe only the still-leased conflict peer.
+        # A removal is never sufficient to approve a new identity by itself.
+        if removed and batches.get("dhcp_leases"):
+            departed = {network_host(endpoint) for _, endpoint in removed} - {""}
+            reconsider = {
+                row["identityKey"]
+                for row in app.inventory.all()
+                if can_recheck_network_conflict(row) and conflict_hosts(row) & departed
+            }
+            changed.update(
+                endpoint
+                for (_, endpoint), candidate in batches["dhcp_leases"].items()
+                if candidate.descriptor.get("expectedIdentityKey") in reconsider
+            )
         if changed:
             # Keep other observations of the same endpoint together for admission.
             changed_hosts = {
@@ -141,11 +160,7 @@ class DiscoveryChanges:
             for row in app.inventory.all():
                 if not can_recheck_network_conflict(row):
                     continue
-                hosts = {
-                    network_host(address)
-                    for address, entry in row["candidates"].items()
-                    if not entry.get("retired")
-                }
+                hosts = conflict_hosts(row)
                 hosts.add(lease_hosts.get(row["identityKey"], ""))
                 hosts.discard("")
                 if hosts & changed_hosts:

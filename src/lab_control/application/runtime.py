@@ -197,6 +197,7 @@ class ApplicationRuntime:
                 self.network_recovery = NetworkRecovery(self)
                 self.sessions.recovery.network_route = self.network_recovery.route
                 self.sessions.recovery.verify_move = self.network_recovery.verify_move
+                self.sessions.recovery.reassigned = self.network_recovery.reassigned
                 self.discovery.on_complete = self.connections.discovered
                 self.sessions.recovery.serial_route = self.serial_autoconnect.recovery_route
                 self.sessions.recovery.serial_verified = self.serial_autoconnect.verified_route
@@ -237,6 +238,10 @@ class ApplicationRuntime:
         if definition and definition.readonly_probe:
             return definition.readonly_probe(config), config.adapter
         if definition and definition.discovery_identity:
+            if self.hardware:
+                from lab_control.application.network_recovery import guard_handshake
+
+                guard_handshake(config, self.inventory.by_resource(config.resource), definition)
             transport = transport_for(config, self.visa)
             with probe_handle(transport):
                 transport.open()
@@ -249,23 +254,27 @@ class ApplicationRuntime:
             adapter = create_adapter(config, self.visa)
             with probe_handle(adapter):
                 return adapter.identify(), config.adapter
+        identity_probe = None
+        if not config.adapter and candidate.safe_scpi and config.resource.upper().startswith("TCPIP"):
+            known = self.inventory.by_resource(config.resource)
+            if (
+                known
+                and known.get("identityKey")
+                and not known.get("identityConflict")
+                and known.get("discoveryState") != "conflict"
+                and canonical_resource(known["config"]["resource"]) == canonical_resource(config.resource)
+            ):
+                entry = known["candidates"].get(known["config"]["resource"], {})
+                if not entry.get("retired") and entry.get("verifiedIdentityKey") == known["identityKey"]:
+                    definition = DEVICE_DEFINITIONS.get(known["config"].get("adapter", ""))
+                    if self.hardware:
+                        from lab_control.application.network_recovery import guard_handshake
+
+                        guard_handshake(config, known, definition)
+                    identity_probe = definition.discovery_identity if definition else None
         transport = transport_for(config, self.visa)
         with probe_handle(transport):
             transport.open()
-            identity_probe = None
-            if not config.adapter and candidate.safe_scpi and config.resource.upper().startswith("TCPIP"):
-                known = self.inventory.by_resource(config.resource)
-                if (
-                    known
-                    and known.get("identityKey")
-                    and not known.get("identityConflict")
-                    and known.get("discoveryState") != "conflict"
-                    and canonical_resource(known["config"]["resource"]) == canonical_resource(config.resource)
-                ):
-                    entry = known["candidates"].get(known["config"]["resource"], {})
-                    if not entry.get("retired") and entry.get("verifiedIdentityKey") == known["identityKey"]:
-                        definition = DEVICE_DEFINITIONS.get(known["config"].get("adapter", ""))
-                        identity_probe = definition.discovery_identity if definition else None
             # A verified address supplies only its identity handshake. The hook
             # receives this fresh config, without past serial, options or limits.
             identity = (
@@ -453,9 +462,10 @@ class ApplicationRuntime:
             raise ValidationError("请从设备总览手动选择此设备的串口")
         from lab_control.discovery.addresses import verified_connection
 
-        config = verified_connection(record)
         if self.hardware:
-            config = self.network_recovery.initial_config(record, config)
+            config = self.network_recovery.initial_config(record, ConnectionConfig(**record["config"]))
+        else:
+            config = verified_connection(record)
         if self.hardware and config.transport == "serial" and config.usb_instance_id:
             from lab_control.discovery.serial_routes import policy
 
@@ -465,7 +475,22 @@ class ApplicationRuntime:
 
         config, firmware = qualified_connection(record, config, self.repository, self.visa)
 
+        bound = self.hardware and self.network_recovery.follows(record, config)
+
+        def admit(identity: DeviceIdentity | None) -> None:
+            if admission:
+                admission(identity)
+            if bound:
+                # The reservation only used the fast lease hint. Validate the physical
+                # interface on this device's worker and re-read the lease before setup.
+                self.network_recovery.admit(record, config, identity)
+            elif self.hardware and identity is None:
+                self.network_recovery.check_saved_endpoint(record, config)
+
         def persist_identity(actual: ConnectionConfig, identity: DeviceIdentity) -> None:
+            if bound and record["config"]["resource"] != config.resource:
+                self.network_recovery.publish(record, actual, identity)
+                return
             moved_bridge = (
                 actual.transport == "serial"
                 and actual.usb_instance_id
@@ -487,7 +512,7 @@ class ApplicationRuntime:
             previous_identity=record.get("identity"),
             auto_route=self.hardware and not record.get("primaryResourceExplicit") and not firmware,
             configure_acquisition=configure_acquisition,
-            admission=admission,
+            admission=admit,
         )
 
         saved: Future[DeviceIdentity] = Future()

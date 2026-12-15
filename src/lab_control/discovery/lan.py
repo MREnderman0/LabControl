@@ -89,17 +89,18 @@ def physical_ipv4_addresses() -> tuple[str, ...]:
 
 def ethernet_networks() -> tuple[str, ...]:
     """Resolve up physical Ethernet adapters each scan, including newly attached USB NICs."""
+    return _networks_from_rows(_physical_ipv4_rows())
+
+
+def _networks_from_rows(rows: tuple[tuple[str, int], ...]) -> tuple[str, ...]:
     return tuple(
-        sorted(
-            {
-                str(ipaddress.IPv4Network(f"{address}/{prefix}", strict=False))
-                for address, prefix in _physical_ipv4_rows()
-            }
-        )
+        sorted({str(ipaddress.IPv4Network(f"{address}/{prefix}", strict=False)) for address, prefix in rows})
     )
 
 
-def conflict_peer_macs(hosts: set[str]) -> dict[str, str]:
+def conflict_peer_macs(
+    hosts: set[str], *, physical_rows: tuple[tuple[str, int], ...] | None = None
+) -> dict[str, str]:
     """Resolve only known conflict peers on the same physical Ethernet link."""
     import ctypes
 
@@ -107,9 +108,10 @@ def conflict_peer_macs(hosts: set[str]) -> dict[str, str]:
         return {}
     try:
         peers = {host: ipaddress.IPv4Address(host) for host in hosts}
+        rows = _physical_ipv4_rows() if physical_rows is None else physical_rows
         sources = [
             address
-            for address, prefix in _physical_ipv4_rows()
+            for address, prefix in rows
             if all(
                 peer in ipaddress.IPv4Network(f"{address}/{prefix}", strict=False) for peer in peers.values()
             )
@@ -170,8 +172,13 @@ def interface_networks(interfaces: tuple[str, ...]) -> tuple[str, ...]:
 
 def discovery_networks(
     settings: LanDiscoverySettings,
+    *,
+    physical_rows: tuple[tuple[str, int], ...] | None = None,
 ) -> tuple[tuple[ipaddress.IPv4Network, ...], tuple[ipaddress.IPv4Network, ...]]:
-    attached = ethernet_networks() if settings.auto_ethernet else interface_networks(settings.interfaces)
+    if settings.auto_ethernet:
+        attached = ethernet_networks() if physical_rows is None else _networks_from_rows(physical_rows)
+    else:
+        attached = interface_networks(settings.interfaces)
     use_attached = settings.auto_ethernet or bool(settings.interfaces)
     networks = tuple(
         ipaddress.IPv4Network(value, strict=False)

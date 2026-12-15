@@ -34,7 +34,6 @@ from lab_control.domain.instruments import (
 )
 from lab_control.instruments.base import ScpiAdapter
 
-from .identity import parse_version_identity
 from .profile import capability_schema, profile
 from .protocol import FrequencyReport, PhaseReport, validate_channels
 from .reports import ReportReader
@@ -233,7 +232,7 @@ class KpluskFxeAdapter(ScpiAdapter):
         _result_error(result, "open connection")
         self._mock = False
         self._closed = False
-        self.reports = ReportReader(library, self.source_id)
+        self.reports = ReportReader(library, self.source_id, config.expected_serial)
 
     def _native(self) -> Any:
         if self.library is None:
@@ -262,6 +261,7 @@ class KpluskFxeAdapter(ScpiAdapter):
     def identify(self) -> DeviceIdentity:
         if self._mock:
             return super().identify()
+        self.reports.check_connection()
         if self.identity is not None:
             return self.identity
         library = self._native()
@@ -270,7 +270,7 @@ class KpluskFxeAdapter(ScpiAdapter):
         _result_error(library.send_command(self.source_id, b"\x81"), "version query")
         deadline = self.reports.clock() + self.config.timeout
         busy = 0
-        while self.reports.version_report is None:
+        while self.reports.identity is None:
             remaining = deadline - self.reports.clock()
             if remaining <= 0:
                 raise DeviceError("K+K version report timed out", "timeout")
@@ -280,7 +280,7 @@ class KpluskFxeAdapter(ScpiAdapter):
                 busy += 1
                 if busy % 64 == 0:
                     self.reports.sleep(min(0.001, remaining))
-        self.identity = parse_version_identity(self.reports.version_report)
+        self.identity = self.reports.identity
         return self.identity
 
     def _read_reports(self, limit: int = 8) -> tuple[str, ...]:

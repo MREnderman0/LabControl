@@ -8,6 +8,7 @@ import pytest
 from lab_control.application.network_recovery import NetworkRecovery
 from lab_control.application.runtime import ApplicationRuntime
 from lab_control.demo.instrument import SimulatedInstrument
+from lab_control.discovery import dhcp, lan
 from lab_control.discovery.providers import ConfiguredDiscoveryProvider
 from lab_control.discovery.types import DiscoveryCandidate
 from lab_control.domain.connections import ConnectionConfig
@@ -129,6 +130,7 @@ def test_native_network_moves_require_live_unique_lease(app, monkeypatch):
     app.inventory.records[key]["dhcpBinding"] = {"identityKey": identity.key, "mac": mac}
     leases = []
     calls = []
+    app.lan_settings = lan.LanDiscoverySettings(enabled=True, networks=("192.0.2.0/24",))
     network = NetworkRecovery(app)
     monkeypatch.setattr(app, "network_recovery", network, raising=False)
     monkeypatch.setattr(app.sessions.recovery, "network_route", network.route)
@@ -136,15 +138,11 @@ def test_native_network_moves_require_live_unique_lease(app, monkeypatch):
     monkeypatch.setattr(app, "probe", lambda *_: pytest.fail("obsolete host probed"))
     monkeypatch.setattr(app, "hardware", True)
 
-    def candidates():
-        return tuple(
-            DiscoveryCandidate(
-                replace(config, resource=host),
-                "dhcp_leases",
-                {"expectedIdentityKey": identity.key, "dhcpMac": mac},
-            )
-            for host in leases
-        )
+    monkeypatch.setattr(dhcp, "local_dhcp_leases", lambda: tuple(dhcp.DhcpLease(mac, h) for h in leases))
+    monkeypatch.setattr(lan, "_physical_ipv4_rows", lambda: (("192.0.2.1", 24),))
+    monkeypatch.setattr(
+        lan, "conflict_peer_macs", lambda hosts, **kw: {h: mac if h in leases else "" for h in hosts}
+    )
 
     def factory(current):
         calls.append(current.resource)
@@ -153,7 +151,6 @@ def test_native_network_moves_require_live_unique_lease(app, monkeypatch):
         adapter.identity = identity
         return adapter
 
-    network.dhcp.enumerate = candidates
     app.sessions.factory = factory
     with pytest.raises(DeviceError) as error:
         app.connect(key)

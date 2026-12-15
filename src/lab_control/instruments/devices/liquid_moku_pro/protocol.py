@@ -47,6 +47,7 @@ class Rest:
         self.key = None
         self.keep_alive = keep_alive
         self.connection: http.client.HTTPConnection | None = None
+        self._identity: DeviceIdentity | None = None
 
     def close(self):
         if self.connection is not None:
@@ -54,18 +55,38 @@ class Rest:
             self.connection = None
 
     def call(self, method, path, params=None):
+        # HTTPConnection can open a new TCP socket after idle expiry or an HTTP
+        # Connection: close. Never forward an ownership key (even for release)
+        # or a control to the next tenant of a DHCP address without rechecking.
+        try:
+            if self.connection is not None and (
+                self.connection.sock is None or time.monotonic() - self.last_response >= 45
+            ):
+                self.close()
+            if self._identity is None:
+                if self.key or method != "GET":
+                    raise DeviceError("请先核验 Moku:Pro 实机身份", "identity_required")
+            elif self.connection is None:
+                self._verify(self._identity.serial)
+                if self.connection is None or self.connection.sock is None:
+                    self.close()
+                    raise DeviceError("Moku 身份核验后连接已关闭，未发送操作", "disconnected")
+            return self._request(method, path, params)
+        finally:
+            if not self.keep_alive:
+                self.close()
+
+    def _request(self, method, path, params=None, *, verifying=False):
         # Selecting a platform can load the FPGA. Ordinary reads keep the configured deadline.
         deploying = path == "moku/platform/4" or re.fullmatch(r"slot[1-4]/[a-z]+", path)
         timeout = max(60, self.timeout) if deploying or isinstance(params, bytes) else self.timeout
-        if self.connection is not None and time.monotonic() - self.last_response >= 45:
-            self.close()
         conn = self.connection or http.client.HTTPConnection(self.host, 80, timeout=timeout)
         self.connection = conn
         headers = {"Content-Type": "application/json"}
         if "%" in self.host:
             # The interface index selects the local route, but isn't part of the HTTP authority.
             headers["Host"] = f"[{self.host.partition('%')[0]}]"
-        if self.key:
+        if self.key and not verifying:
             headers["Moku-Client-Key"] = self.key
         try:
             if conn.timeout != timeout:
@@ -115,19 +136,38 @@ class Rest:
         except Exception:
             self.close()
             raise
+
+    def identity(self, expected_serial):
+        try:
+            return self._verify(expected_serial)
         finally:
             if not self.keep_alive:
                 self.close()
 
-    def identity(self, expected_serial):
-        description = self.call("GET", "moku/describe")
+    def _verify(self, expected_serial):
+        try:
+            observed = self._read_identity(expected_serial)
+            if self._identity and self._identity.key != observed.key:
+                raise DeviceError("Moku:Pro 设备身份已改变", "identity_conflict")
+            if self._identity and self._identity.firmware != observed.firmware:
+                raise DeviceError("MokuOS 版本已改变，请重新连接", "qualification_stale")
+            self._identity = observed
+            return observed
+        except Exception:
+            self.close()
+            raise
+
+    def _read_identity(self, expected_serial):
+        description = self._request("GET", "moku/describe", verifying=True)
         if (
             not isinstance(description, dict)
             or description.get("hardware") != MODEL
             or not re.fullmatch(r"4\.4(?:\.\d+)*", str(description.get("mokuOS")))
         ):
-            raise DeviceError("非 Moku:Pro 或 MokuOS 不是 4.4，停止操作")
-        serial = serial_id(self.call("GET", "moku/serial_number"))
+            raise DeviceError("非 Moku:Pro 或 MokuOS 不是 4.4，停止操作", "identity_conflict")
+        if self.connection is None or self.connection.sock is None:
+            raise DeviceError("Moku 身份核验中连接已关闭，未发送操作", "disconnected")
+        serial = serial_id(self._request("GET", "moku/serial_number", verifying=True))
         if not expected_serial or serial != serial_id(expected_serial):
-            raise DeviceError("未确认目标序列号或与实机不匹配")
+            raise DeviceError("未确认目标序列号或与实机不匹配", "identity_conflict")
         return DeviceIdentity("Liquid Instruments", MODEL, serial, description["mokuOS"])

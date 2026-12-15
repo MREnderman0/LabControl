@@ -194,10 +194,12 @@ class ConfiguredDiscoveryProvider:
         self.inventory = inventory
 
     def enumerate(self) -> tuple[DiscoveryCandidate, ...]:
-        following = set()
+        from lab_control.discovery.dhcp import stale_lease_target
+
         serial_ports = {}
-        if self.inventory is not None:
-            for record in self.inventory.all():
+        records = self.inventory.all() if self.inventory is not None else ()
+        if records:
+            for record in records:
                 if (
                     record.get("serialPortVerified")
                     and record.get("identityKey")
@@ -205,12 +207,6 @@ class ConfiguredDiscoveryProvider:
                 ):
                     cfg = record["config"]
                     serial_ports[(record["adapterId"], record["identity"]["serial"])] = cfg["resource"]
-                if (
-                    record.get("identityKey")
-                    and record.get("dhcpBinding", {}).get("identityKey") == record["identityKey"]
-                    and not record.get("primaryResourceExplicit")
-                ):
-                    following.add((record.get("adapterId"), record.get("identity", {}).get("serial")))
         return tuple(
             DiscoveryCandidate(
                 replace(
@@ -221,5 +217,5 @@ class ConfiguredDiscoveryProvider:
                 {"configured": True},
             )
             for config in self.configurations
-            if (config.adapter, config.expected_serial) not in following
+            if not stale_lease_target(config, records)
         )

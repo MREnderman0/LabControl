@@ -88,7 +88,7 @@ class WaveRunner9404MAdapter(LecroySingle, ScpiAdapter):
         """Use VICP only when the scope explicitly reports TCPIP instead of LXI."""
         import re
 
-        from lab_control.domain.connections import network_host
+        from lab_control.domain.connections import network_host, replace_network_host
 
         cfg = self.config
         host = network_host(cfg.resource)
@@ -100,7 +100,7 @@ class WaveRunner9404MAdapter(LecroySingle, ScpiAdapter):
         return replace(
             cfg,
             transport="vicp",
-            resource=f"vicp://{host}:1861",
+            resource=replace_network_host("vicp://host:1861", host),
             expected_serial=self.identity.serial,
             aliases=tuple(dict.fromkeys((cfg.resource, *cfg.aliases))),
         )

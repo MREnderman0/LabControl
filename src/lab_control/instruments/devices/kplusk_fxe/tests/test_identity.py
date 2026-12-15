@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from lab_control.domain.instruments import AcquisitionRequest, DeviceError
@@ -34,6 +36,56 @@ def test_unverified_identity_rejected(raw):
     with pytest.raises(DeviceError) as exc:
         parse_version_identity(raw)
     assert exc.value.code == "identity_required"
+
+
+def test_wrong_counter_at_reassigned_ip_never_yields_a_frame():
+    library = FakeLibrary()
+    library.binary_reports.append(BinaryReport((1.0,)))
+    adapter = KpluskFxeAdapter(replace(config(), expected_serial="OTHER"), library)
+    with pytest.raises(DeviceError) as exc:
+        adapter.acquire(AcquisitionRequest(kind="scalar", channels=(1,), quantity="frequency"))
+    assert exc.value.code == "identity_conflict" and adapter.identity is None
+    assert len(library.binary_reports) == 1 and library.commands == [b"\x81"]
+
+
+@pytest.mark.parametrize(
+    ("version", "code"),
+    [
+        ("FXE2 / # OTHER User 1 / E20-1.19", "identity_conflict"),
+        ("FXE / # TEST-517 User 1 / E20-1.19", "identity_conflict"),
+        ("FXE2 / # TEST-517 User 1 / E20-1.20", "qualification_stale"),
+        ("FXE2 / # 000 User 1 / E20-1.19", "identity_required"),
+    ],
+)
+def test_later_version_change_blocks_buffered_and_future_frames(version, code):
+    library = FakeLibrary()
+    adapter = KpluskFxeAdapter(config(), library)
+    adapter.identify()
+    library.binary_reports.extend(
+        [BinaryReport((1.0,)), LogReport("7001VERSION " + version), BinaryReport((2.0,))]
+    )
+    with pytest.raises(DeviceError) as exc:
+        adapter.read_status()
+    assert exc.value.code == code and not adapter.reports.pending
+    with pytest.raises(DeviceError) as exc:
+        adapter.acquire(AcquisitionRequest(kind="scalar", channels=(1,), quantity="frequency"))
+    assert exc.value.code == code
+    assert len(library.binary_reports) == 1 and library.commands == [b"\x81"]
+
+
+def test_counter_ip_in_another_version_report_is_not_an_identity_change():
+    library = FakeLibrary()
+    adapter = KpluskFxeAdapter(config(), library)
+    first = adapter.identify()
+    library.binary_reports.extend(
+        [
+            LogReport("7001VERSION FXE2 / # TEST-517 User 1 / E20-1.19 / IP: 198.51.100.32"),
+            BinaryReport((1.0,)),
+        ]
+    )
+    batch = adapter.acquire(AcquisitionRequest(kind="scalar", channels=(1,), quantity="frequency"))
+    assert batch.identity == first and batch.measurements[0].values == (1.0,)
+    assert library.commands == [b"\x81"]
 
 
 def test_identity_query_once_and_interleaved_frames_preserved(fake_clock):

@@ -180,7 +180,8 @@ def test_reidentified_endpoint_wakes_busy_or_long_retry_once(runtime, monkeypatc
 
 
 @pytest.mark.parametrize("template", ["tcp://192.0.2.{}:5001", "TCPIP0::192.0.2.{}::5001::SOCKET"])
-def test_native_tcp_recovers_verified_host_keeps_port_and_source(runtime, template):
+def test_native_tcp_recovers_verified_host_keeps_port_and_source(runtime, template, monkeypatch):
+    monkeypatch.setattr("lab_control.discovery.dhcp.has_lease_claim", lambda host: False)
     cfg = ConnectionConfig(
         template.format(30), "rs.rtm3004", "tcp", source_address="192.0.2.2", expected_serial="SIM"
     )

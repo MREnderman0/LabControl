@@ -163,6 +163,20 @@ class DiscoveryService:
                 result=report["providers"][provider.name],
             )
 
+        if observations and "static_addresses" in successful:
+            from lab_control.discovery.dhcp import stale_lease_target
+
+            records = self.inventory.all()
+            for endpoint, group in list(observations.items()):
+                current = [
+                    c
+                    for c in group
+                    if c.source != "static_addresses" or not stale_lease_target(c.config, records)
+                ]
+                if current:
+                    observations[endpoint] = current
+                else:
+                    del observations[endpoint]
         if cancelled.is_set():
             observations.clear()
         elif self.enrich_candidates:
@@ -246,7 +260,12 @@ class DiscoveryService:
                 # Retain the expected identity even when a configured/remembered
                 # source advertises the same resource. Probe with no old settings.
                 chosen = dhcp[0]
-                if len({c.descriptor["expectedIdentityKey"] for c in dhcp}) != 1:
+                if (
+                    len(
+                        {(c.descriptor.get("expectedIdentityKey"), c.descriptor.get("dhcpMac")) for c in dhcp}
+                    )
+                    != 1
+                ):
                     chosen = replace(
                         chosen, error="DHCP endpoint maps to multiple assets", error_code="identity_conflict"
                     )
@@ -486,6 +505,14 @@ class DiscoveryService:
                         f"地址 {network_host(candidate.config.resource)} 回报 {actual}，与预期身份 {expected} 不一致",
                         "identity_conflict",
                     )
+                if reason == "identified" and (mac := candidate.descriptor.get("dhcpMac")):
+                    from lab_control.discovery.dhcp import still_leased
+
+                    if not still_leased(mac, network_host(candidate.config.resource)):
+                        identity, adapter = None, ""
+                        raise DeviceError(
+                            "读取身份期间 DHCP 租约已变化或暂时不可用，等待复核", "connection_failed"
+                        )
             except Exception as exc:
                 error, reason = str(exc), "probe_failed"
                 error_code = exc.code if isinstance(exc, DeviceError) else ""
@@ -543,6 +570,35 @@ class DiscoveryService:
         # process-global simulation state; real resources are endpoint-locked.
         results: dict[int, dict[str, Any]] = {}
         groups: dict[str | int, list[tuple[int, DiscoveryCandidate]]] = {}
+        # A newly leased host need not have any inventory row yet. Serialize
+        # all observations sharing an asset claim OR a host, including an IP
+        # swap between two assets. Otherwise workers can defer a conflicting
+        # probe behind their own lease and mistake one reply for uniqueness.
+        parent: dict[str, str] = {}
+
+        def root(key: str) -> str:
+            while key in parent:
+                key = parent[key]
+            return key
+
+        inventory_rows = self.inventory.all()
+        assets_by_endpoint = {
+            canonical_resource(address): row["identityKey"]
+            for row in inventory_rows
+            if row.get("identityKey")
+            for address, entry in row["candidates"].items()
+            if network_host(address) and not entry.get("retired")
+        }
+        for candidate in candidates:
+            host = network_host(candidate.config.resource).rstrip(".")
+            if host:
+                for claim in (
+                    candidate.descriptor.get("expectedIdentityKey"),
+                    candidate.descriptor.get("lxiIdentityKey"),
+                    assets_by_endpoint.get(canonical_resource(candidate.config.resource)),
+                ):
+                    if claim and root(host) != root("identity:" + claim):
+                        parent[root(host)] = root("identity:" + claim)
         for index, candidate in enumerate(candidates):
             if candidate.config.transport == "mock":
                 results[index] = process(candidate)
@@ -551,16 +607,11 @@ class DiscoveryService:
             # so this scan never defers one protocol behind its own probe of the other.
             host = network_host(candidate.config.resource).rstrip(".")
             # Candidate ports for one pinned serial share a single asset lease.
-            group_key = host or (
+            group_key = root(host) or (
                 candidate.config.adapter + ":" + candidate.config.expected_serial
                 if candidate.config.transport == "serial" and candidate.config.expected_serial
                 else ""
             )
-            record = self.inventory.by_resource(candidate.config.resource)
-            if record and can_recheck_network_conflict(record):
-                # Related addresses share the same asset claim; probing in parallel
-                # would defer one of them behind the other.
-                group_key = "conflict:" + record["id"]
             groups.setdefault(group_key or index, []).append((index, candidate))
 
         def process_group(group: list[tuple[int, DiscoveryCandidate]]) -> list[tuple[int, dict[str, Any]]]:
@@ -640,7 +691,7 @@ class DiscoveryService:
         if not preserve_presence:
             self.inventory.stale(scan_id, successful - {"configured"}, cancelled=cancelled.is_set())
         if not cancelled.is_set() and (
-            (not preserve_presence and not scope and "lan" in successful)
+            (not preserve_presence and not scope and {"lan", "dhcp_leases"} & successful)
             or (scope == "device_changes" and "dhcp_leases" in successful)
         ):
             mismatches = {
@@ -649,6 +700,14 @@ class DiscoveryService:
                 if item.get("expectedIdentityKey")
             }
             self.inventory.reconcile_network_conflicts(scan_id, cancelled.is_set, mismatches)
+            pending = {
+                r["id"]: identity_conflict_message(r)
+                for r in self.inventory.all()
+                if can_recheck_network_conflict(r)
+            }
+            for item in report["items"]:
+                if item.get("device_id") in pending:
+                    item["identityRecheckPending"] = pending[item["device_id"]]
         report.update(
             {
                 "state": "cancelled" if cancelled.is_set() else "complete",

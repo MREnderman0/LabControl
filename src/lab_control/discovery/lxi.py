@@ -77,23 +77,29 @@ def identify_endpoint(host, fetch=read_page):
         return None
 
 
+def _lxi_host(candidate):
+    if candidate.source not in {"lan", "lease_hint", "dhcp_leases", "static_addresses"}:
+        return ""
+    if candidate.config.transport not in {"visa", "tcp"}:
+        return ""
+    definition = DEVICE_DEFINITIONS.get(candidate.config.adapter)
+    # The address editor can hold a native endpoint in VISA socket notation.
+    # Never convert a vendor protocol to SCPI based on an unrelated HTTP reply.
+    if definition and (definition.discovery_lan_config or definition.readonly_probe):
+        return ""
+    return network_host(candidate.config.resource)
+
+
 def enrich_candidates(candidates, lookup=identify_endpoint):
     """Coalesce protocol advertisements before creating inventory rows."""
     candidates = tuple(candidates)
-    hosts = tuple(
-        dict.fromkeys(
-            host
-            for candidate in candidates
-            if candidate.source in {"lan", "lease_hint", "dhcp_leases", "static_addresses"}
-            and (host := network_host(candidate.config.resource))
-        )
-    )
+    hosts = tuple(dict.fromkeys(host for candidate in candidates if (host := _lxi_host(candidate))))
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="lxi-metadata") as pool:
         answers = dict(zip(hosts, pool.map(lookup, hosts)))
     result = []
     for candidate in candidates:
-        host = network_host(candidate.config.resource)
-        if candidate.source not in {"lan", "lease_hint", "dhcp_leases", "static_addresses"} or not host:
+        host = _lxi_host(candidate)
+        if not host:
             result.append(candidate)
             continue
         answer = answers[host]
@@ -121,10 +127,25 @@ def enrich_candidates(candidates, lookup=identify_endpoint):
                 replace(candidate, error="租约对应的身份与仪器网页不匹配", error_code="identity_conflict")
             )
             continue
+        definition = DEVICE_DEFINITIONS[adapter]
+        if (
+            not definition.supports_network_relocation
+            or definition.discovery_lan_config
+            or definition.readonly_probe
+        ):
+            # LXI can describe a device, but cannot grant an automatic authentication
+            # handshake or choose a new endpoint for a fixed model.
+            if candidate.source == "static_addresses" and candidate.config.adapter == adapter:
+                result.append(candidate)
+            elif candidate.source != "lease_hint":
+                result.append(
+                    replace(candidate, error="该型号需要显式核对地址", error_code="identity_conflict")
+                )
+            continue
         resource = f"TCPIP0::{host}::{port}::SOCKET" if port else candidate.config.resource
         if candidate.source == "lease_hint" and not port:
             resource = declared_visa
-        if candidate.source == "static_addresses":
+        if candidate.source in {"static_addresses", "dhcp_leases"}:
             resource = candidate.config.resource
         result.append(
             replace(

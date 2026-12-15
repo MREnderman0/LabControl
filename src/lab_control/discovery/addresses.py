@@ -5,26 +5,49 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from lab_control.domain.connections import ConnectionConfig, network_host
+from lab_control.domain.connections import ConnectionConfig, canonical_resource, network_host
 from lab_control.domain.instruments import DeviceError, DeviceIdentity
+
+
+def conflict_hosts(record: dict[str, Any]) -> set[str]:
+    """Return the endpoints involved in the collision, not the entire IP history."""
+    conflict = record.get("identityConflict") or {}
+    verified = [
+        (network_host(address), entry.get("verifiedScanRunId"))
+        for address, entry in record.get("candidates", {}).items()
+        if entry.get("verifiedIdentityKey") == record.get("identityKey") and network_host(address)
+    ]
+    if conflict.get("reason") == "same_identity_at_multiple_network_hosts":
+        saved = {host for host, _ in verified if host in (conflict.get("hosts") or ())}
+        if len(saved) >= 2:
+            return saved
+        # Old inventories stored only the scan ID. Recover the pair before a
+        # later observation of one of the endpoints overwrites its scan ID.
+        run = conflict.get("scanRunId")
+        simultaneous = {host for host, seen in verified if run and run == seen}
+        if len(simultaneous) >= 2:
+            return simultaneous
+    return {host for host, _ in verified}
 
 
 def identity_conflict_message(record: dict[str, Any]) -> str:
     conflict = record.get("identityConflict") or {}
     reason = conflict.get("reason")
-    if reason == "same_identity_at_multiple_network_hosts":
-        addresses = {
-            network_host(address)
-            for address, entry in record.get("candidates", {}).items()
-            if entry.get("verifiedIdentityKey") == record.get("identityKey") and network_host(address)
-        }
-        detail = conflict.get("recheckDetail") or (
+    if reason in {"same_identity_at_multiple_network_hosts", "lease_mac_mismatch"}:
+        addresses = conflict_hosts(record)
+        detail = (
             "历史扫描在多个网络地址读到同一身份：" + "、".join(sorted(addresses))
             if addresses
             else "历史扫描在多个网络地址读到同一身份"
         )
+        if reason == "lease_mac_mismatch":
+            detail = "仪器回报的身份相同，但当前租约的网卡地址与登记不符"
+        if last := conflict.get("recheckDetail"):
+            detail += f"。最近复核：{last}"
         if record.get("primaryResourceExplicit"):
             detail += "；主地址由用户固定，请核对设备后手动选择"
+        elif can_recheck_network_conflict(record):
+            detail += "。请保持设备联网后重新扫描，软件将核对租约、网卡地址和仪器身份"
         return f"身份冲突：{detail}"
     if reason == "configured_serial_differs":
         expected = record.get("config", {}).get("expected_serial") or "未登记"
@@ -39,7 +62,10 @@ def can_recheck_network_conflict(record: dict[str, Any]) -> bool:
     binding = record.get("dhcpBinding", {})
     conflict = record.get("identityConflict") or {}
     # Older databases stored the other instrument's identity directly when its IP was reused.
-    network_conflict = conflict.get("reason") == "same_identity_at_multiple_network_hosts" or (
+    network_conflict = conflict.get("reason") in {
+        "same_identity_at_multiple_network_hosts",
+        "lease_mac_mismatch",
+    } or (
         not conflict.get("reason")
         and conflict.get("confidence") == "exact"
         and all(conflict.get(field) for field in ("manufacturer", "model", "serial"))
@@ -105,12 +131,16 @@ def remember_identity(record: dict[str, Any], resource: str, identity: DeviceIde
     ):
         # Repair only this legacy false positive after a fresh matching identity read.
         record.pop("identityConflict")
+    elif conflict.get("reason") == "same_identity_at_multiple_network_hosts" and not conflict.get("hosts"):
+        saved = conflict_hosts(record)
+        if len(saved) >= 2:
+            conflict["hosts"] = sorted(saved)
     entry = record["candidates"][resource]
     entry.update(verifiedIdentityKey=identity.key, verifiedScanRunId=scan_id, retired=False)
     host = network_host(resource)
     # Different simultaneous LAN hosts with the same serial require inspection.
     duplicates = [
-        other
+        network_host(address)
         for address, other in record["candidates"].items()
         if host
         and scan_id not in session_labels
@@ -124,6 +154,7 @@ def remember_identity(record: dict[str, Any], resource: str, identity: DeviceIde
         record["identityConflict"] = {
             "reason": "same_identity_at_multiple_network_hosts",
             "scanRunId": scan_id,
+            "hosts": sorted({host, *duplicates}),
         }
 
 
@@ -140,7 +171,6 @@ def follow_verified_address(
         return
     if config.transport == "serial" and config.expected_serial == identity.serial and identity.serial:
         from lab_control.discovery.serial_routes import policy
-        from lab_control.domain.connections import canonical_resource
 
         if policy(config.adapter) == "instrument_serial":
             scan = record["candidates"][resource]["verifiedScanRunId"]
@@ -170,13 +200,29 @@ def follow_verified_address(
     if record.get("primaryResourceExplicit"):
         return
     if network_host(resource) and network_host(original.get("resource", "")):
+        from lab_control.instruments.registry import DEVICE_DEFINITIONS
+
+        definition = DEVICE_DEFINITIONS.get(original.get("adapter") or record.get("adapterId", ""))
+        if (
+            definition
+            and not definition.supports_network_relocation
+            and canonical_resource(resource) != canonical_resource(original["resource"])
+        ):
+            return
+        # A different service can identify the instrument without being a
+        # substitute for the configured native socket or its local interface.
+        if original.get("transport") not in ("visa", config.transport):
+            return
         # Retain timeout, limits, options, unit policies and other user settings.
         record["config"] = {
             **original,
             "resource": resource,
             "transport": config.transport,
             "expected_serial": identity.serial,
-            "source_address": config.source_address,
+            "source_address": (config.source_address or original.get("source_address", ""))
+            if config.transport == "tcp"
+            else "",
+            "aliases": (),
         }
 
 

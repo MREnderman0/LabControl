@@ -80,8 +80,8 @@ def require_present(
     from lab_control.instruments.registry import DEVICE_DEFINITIONS
 
     definition = DEVICE_DEFINITIONS.get(config.adapter)
-    if definition and definition.discovery_lan_config:
-        # LAN devices are admitted through the bound lease and a fresh native ID.
+    if network_host(config.resource) or (definition and definition.discovery_lan_config):
+        # LAN devices cannot be located by USB/SDK enumeration of a stale IP.
         return
     provider = (
         definition.discovery_factory()
@@ -154,6 +154,7 @@ class AcquisitionRecovery:
         self.serial_route: Callable[[DeviceSession], ConnectionConfig] | None = None
         self.serial_verified: Callable[[DeviceSession, ConnectionConfig, DeviceIdentity], None] | None = None
         self.network_route: Callable[[DeviceSession], ConnectionConfig] | None = None
+        self.reassigned: Callable[[DeviceSession, ConnectionConfig], bool] | None = None
         self.verify_move: Callable[[DeviceSession, ConnectionConfig, DeviceIdentity], None] | None = None
 
     def event(
@@ -180,7 +181,7 @@ class AcquisitionRecovery:
             raise DeviceError(f"旧连接尚未释放：{exc}", "disconnected") from exc
 
     def reconnect(self, session: DeviceSession, recovery: Recovery) -> None:
-        """One attempt on the existing device worker, keeping every resource lease."""
+        """One attempt on the existing worker, retaining the asset and identity leases."""
         if session.config.transport != "mock" and requires_manual_connection(session.config.adapter):
             raise DeviceError("请断开会话后重新手动选择串口", "manual_reconnect_required")
         manager = self.manager
@@ -240,15 +241,47 @@ class AcquisitionRecovery:
                     config = self.network_route(session)
                 elif self.serial_route is not None:
                     config = self.serial_route(session)
-                if config != session.config:
+                check()
+                if config != session.config or session.detached_host:
                     from lab_control.application.leases import connection_claims
 
-                    old = manager.leases.keys(connection_claims(session.config))
+                    old_claims = connection_claims(session.config)
+                    if session.detached_host:
+                        old_claims = tuple(r for r in old_claims if network_host(r) != session.detached_host)
+                    old = manager.leases.keys(old_claims)
                     new = manager.leases.keys(connection_claims(config))
-                    manager.leases.acquire(session.device_id, connection_claims(config), identified=True)
+                    try:
+                        manager.leases.acquire(session.device_id, connection_claims(config), identified=True)
+                    except DeviceError as exc:
+                        # Two instruments can exchange addresses. Never release a live
+                        # handle or the asset lock to break that circular wait.
+                        if (
+                            exc.code != "resource_busy"
+                            or not recovery.network
+                            or not session.route_mac
+                            or session.adapter is not None
+                            or session.cleanup_handle is not None
+                        ):
+                            raise
+                        if not session.detached_host and self.reassigned and self.reassigned(session, config):
+                            check()
+                            previous = network_host(session.config.resource)
+                            detached = tuple(r for r in old_claims if network_host(r) == previous)
+                            with manager.lock:
+                                manager.leases.release_resources(
+                                    session.device_id, manager.leases.keys(detached)
+                                )
+                                session.detached_host = previous
+                            manager.audit.try_record(
+                                "reassigned_endpoint_released", device_id=session.device_id, host=previous
+                            )
+                        raise DeviceError(
+                            "新地址仍被其他会话占用，等待释放后重新核验", "connection_failed"
+                        ) from exc
                     added_claims, previous_claims = new - old, old - new
                 if recovery.code == "device_not_present":
                     require_present(config, enumeration=self.enumeration, cancelled=recovery.cancelled)
+                check()
                 candidate = manager.factory(config)
             check()
             identity = identify_for_connection(candidate, original)
@@ -268,7 +301,8 @@ class AcquisitionRecovery:
                 raise DeviceError("重连设备固件与原采集会话不一致", "qualification_stale")
             if session.reconnect_admission:
                 session.reconnect_admission(identity)
-            if recovery.network and config.resource != session.config.resource and self.verify_move:
+            check()
+            if recovery.network and self.verify_move:
                 self.verify_move(session, config, identity)
             check()
             bind = getattr(candidate, "bind_control_state", None)
@@ -291,11 +325,12 @@ class AcquisitionRecovery:
                         session.acquisition_setup_failure, "recovery_initialization_failed"
                     ) from exc
             check()
-            if config != session.config:
-                if self.serial_verified is not None:
+            if config != session.config or session.detached_host:
+                if not recovery.network and self.serial_verified is not None:
                     self.serial_verified(session, config, identity)
                 manager.leases.release_resources(session.device_id, previous_claims)
                 session.config = config
+                session.detached_host = ""
                 added_claims.clear()
             session.adapter, candidate = candidate, None
             session.resource_state = "held"
@@ -318,7 +353,7 @@ class AcquisitionRecovery:
                 session.resource_state = "release_unconfirmed"
             if candidate is not None and candidate is not session.adapter:
                 try:
-                    candidate.close()
+                    getattr(candidate, "close_local", candidate.close)()
                 except Exception as cleanup:
                     session.cleanup_handle = candidate
                     session.resource_state = "release_unconfirmed"

@@ -90,8 +90,8 @@ def canonical_resource(resource: str) -> str:
     match = re.fullmatch(r"(?:COM|ASRL)(\d+)(?:::INSTR)?", value)
     if match:
         return f"SERIAL:{int(match[1])}"
-    socket_resource = re.fullmatch(r"TCPIP\d*::([^:]+)::(\d+)::SOCKET", value)
-    direct_socket = re.fullmatch(r"TCP://([^:/]+):(\d+)/?", value)
+    socket_resource = re.fullmatch(r"TCPIP\d*::(\[[^]]+\]|[^:]+)::(\d+)::SOCKET", value)
+    direct_socket = re.fullmatch(r"TCP://(\[[^]]+\]|[^:/]+):(\d+)/?", value)
     match = socket_resource or direct_socket
     if match:
         return f"SOCKET:{match[1]}:{int(match[2])}"
@@ -103,22 +103,51 @@ def canonical_resource(resource: str) -> str:
     return value
 
 
-def network_host(resource: str) -> str:
-    """Extract a LAN host without importing device modules or opening a connection."""
-    from urllib.parse import urlparse
+_HOST = r"\[[^\[\]\s]+\]|[A-Za-z0-9_.-]+"
+_VISA_LAN = re.compile(rf"TCPIP\d*::(?P<host>{_HOST})(?:::[^:\s]+){{0,2}}", re.I)
+_URL_LAN = re.compile(rf"(?:tcp|vicp|moku|kplusk)://(?P<host>{_HOST})(?::(?P<port>\d{{1,5}}))?/?", re.I)
+_IP_LAN = re.compile(r"(?P<host>\d+(?:\.\d+){3})(?::(?P<port>\d{1,5}))?")
 
-    value = resource.strip()
-    if value.upper().startswith("TCPIP"):
-        parts = value.split("::")
-        return parts[1].lower() if len(parts) >= 3 else ""
-    if value.lower().startswith(("tcp://", "vicp://", "moku://")):
-        return urlparse(value).hostname or ""
-    if value.lower().startswith("mock://"):
-        return ""
+
+def _endpoint(value: str) -> re.Match[str] | None:
+    # Splitting a VISA resource on "::" truncates bracketed IPv6 addresses.
+    # Bare IPs are supported by some native drivers; serial/SDK names are not hosts.
+    match = _VISA_LAN.fullmatch(value) or _URL_LAN.fullmatch(value) or _IP_LAN.fullmatch(value)
+    if not match:
+        return None
+    port = match.groupdict().get("port")
+    if port and not 1 <= int(port) <= 65535:
+        return None
     try:
-        parsed = urlparse(value if "://" in value else "//" + value)
-        # Literal addresses and URI endpoints are shared transport syntax.
-        # Do not interpret arbitrary SDK names or serial identifiers as hosts.
-        return str(ipaddress.ip_address(parsed.hostname or ""))
+        if match["host"].startswith("["):
+            literal = match["host"][1:-1]
+            if "%" in literal and not re.fullmatch(r"[A-Za-z0-9_.-]+", literal.partition("%")[2]):
+                return None
+            ipaddress.IPv6Address(literal)
+        elif match.re is _IP_LAN:
+            ipaddress.IPv4Address(match["host"])
     except ValueError:
-        return ""
+        return None
+    return match
+
+
+def network_host(resource: str) -> str:
+    """Extract a LAN host without resolving names or dropping an IPv6 interface index."""
+    match = _endpoint(resource.strip())
+    return match["host"].strip("[]").lower() if match else ""
+
+
+def replace_network_host(resource: str, host: str) -> str:
+    """Change only the verified host, preserving the protocol, board, service and port."""
+    value = resource.strip()
+    match = _endpoint(value)
+    if not match:
+        raise ValidationError("无法确定原网络接口，请核对设备地址")
+    if ":" in host:
+        host = f"[{host}]"
+    start, end = match.span("host")
+    new = value[:start] + host + value[end:]
+    parsed = _endpoint(new)
+    if not parsed or parsed.re is not match.re or parsed["host"] != host:
+        raise ValidationError("无效的设备网络地址")
+    return new

@@ -18,6 +18,7 @@ DEFINITION = DeviceDefinition(
     ),
     Path(__file__).parent,
     socket_port=10001,
+    fixed_endpoint=True,  # Socket authentication precedes IDN and is bound to an explicit endpoint.
     deployment_components=("rs-visa",),
     identity_requires_adapter=True,
     discovery_identity=discovery_identity,

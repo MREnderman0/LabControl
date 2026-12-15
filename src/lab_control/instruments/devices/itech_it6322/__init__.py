@@ -18,5 +18,6 @@ DEFINITION = DeviceDefinition(
     ),
     Path(__file__).parent,
     offline_processing=ProcessingProfile("scalar"),
+    fixed_endpoint=True,  # Any Ethernet endpoint belongs to a serial or GPIB bridge.
     deployment_components=("rs-visa", "serial-interface", "gpib-interface"),
 )

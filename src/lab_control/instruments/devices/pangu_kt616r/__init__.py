@@ -27,6 +27,7 @@ DEFINITION = DeviceDefinition(
     Path(__file__).parent,
     deployment_components=("msvc-runtime",),
     socket_port=502,
+    fixed_endpoint=True,  # No hardware serial readback to distinguish two recorders.
     discovery_config=discovery_config,
     model=DeviceModel(
         ADAPTER_ID,

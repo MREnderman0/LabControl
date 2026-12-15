@@ -324,17 +324,20 @@ def test_large_phase_integer_preserves_fractional_frequency(fake_clock):
     assert batch.measurements[0].values[0] == 10.5
 
 
-def test_real_error_is_not_reported_as_wait_timeout(fake_clock):
+@pytest.mark.parametrize(
+    ("message", "code"), [("device disconnected", "disconnected"), ("device overload", "device_error")]
+)
+def test_real_error_is_not_reported_as_wait_timeout(fake_clock, message, code):
     class ErrorReport(LogReport):
         def get_report_type(self):
             return 1
 
         def get_error_text(self):
-            return "device disconnected"
+            return message
 
     library = FakeLibrary()
-    library.binary_reports = [ErrorReport("device disconnected")]
+    library.binary_reports = [ErrorReport(message)]
     adapter = KpluskFxeAdapter(config(), library)
-    with pytest.raises(DeviceError, match="device disconnected") as exc:
+    with pytest.raises(DeviceError, match=message) as exc:
         adapter.acquire(AcquisitionRequest(kind="scalar", channels=(1,), quantity="frequency"))
-    assert exc.value.code == "device_error" and fake_clock.now == 0
+    assert exc.value.code == code and fake_clock.now == 0

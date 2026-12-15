@@ -36,16 +36,13 @@ class ResourceLeases:
     @staticmethod
     def keys(resources: tuple[str, ...]) -> set[str]:
         keys = {canonical_resource(item) for item in resources}
-        for key in tuple(keys):
-            host = (
-                re.match(r"TCPIP\d*::([^:]+)::", key)
-                or re.match(r"(?:TCP|VICP)://([^/:]+)", key)
-                or re.match(r"SOCKET:([^:]+):", key)
-            )
-            if host:
-                keys.add("HOST:" + host[1].rstrip("."))
-            elif endpoint := network_host(key):
+        for raw in resources:
+            # Parse the original resource first. Canonical SOCKET keys discard
+            # the scheme and splitting a VISA IPv6 literal on "::" loses its suffix.
+            if endpoint := network_host(raw):
                 keys.add("HOST:" + endpoint.rstrip(".").upper())
+            elif match := re.fullmatch(r"SOCKET:([^:]+):\d+", canonical_resource(raw)):
+                keys.add("HOST:" + match[1].rstrip("."))
         return keys
 
     def conflicts(self, resources: tuple[str, ...]) -> set[str]:

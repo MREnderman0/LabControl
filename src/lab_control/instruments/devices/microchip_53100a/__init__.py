@@ -44,6 +44,7 @@ DEFINITION = DeviceDefinition(
     ),
     component_executable=resolve_server,
     factory=create,
+    fixed_endpoint=True,  # The TSERVE host and any data endpoint are selected independently.
     capability_schema=capability_schema,
     discovery_factory=UsbDiscoveryProvider,
     discovery_connection_only_transports=("tserve",),

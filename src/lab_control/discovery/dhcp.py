@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -19,8 +20,13 @@ if TYPE_CHECKING:
 from lab_control.discovery.addresses import can_recheck_network_conflict
 from lab_control.discovery.lan import LanDiscoverySettings, discovery_networks
 from lab_control.discovery.types import DiscoveryCandidate
-from lab_control.domain.connections import ConnectionConfig, network_host
-from lab_control.domain.instruments import DeviceError
+from lab_control.domain.connections import (
+    ConnectionConfig,
+    canonical_resource,
+    network_host,
+    replace_network_host,
+)
+from lab_control.domain.instruments import DeviceError, DeviceIdentity, ValidationError
 
 
 @dataclass(frozen=True)
@@ -30,10 +36,11 @@ class DhcpLease:
 
 
 def normalize_mac(value: str) -> str:
-    compact = value.replace(":", "").replace("-", "").strip()
-    if not re.fullmatch(r"[0-9a-fA-F]{12}", compact):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"(?:[0-9a-f]{12}|[0-9a-f]{2}([:-])(?:[0-9a-f]{2}\1){4}[0-9a-f]{2})", value.strip(), re.I
+    ):
         raise ValueError("Invalid DHCP hardware address")
-    raw = bytes.fromhex(compact)
+    raw = bytes.fromhex(value.replace(":", "").replace("-", "").strip())
     if raw[0] & 1 or not any(raw):
         raise ValueError("DHCP hardware address must be unicast")
     return raw.hex(":").upper()
@@ -74,6 +81,10 @@ def tftpd_config_path() -> Path | None:
 
 def read_tftpd_leases(path: Path, *, now: datetime | None = None) -> tuple[DhcpLease, ...]:
     """Ignore offers, expired/ambiguous entries and invalid leases; never infer presence."""
+    return _unique_leases(_active_tftpd_leases(path, now=now))
+
+
+def _active_tftpd_leases(path: Path, *, now: datetime | None = None) -> tuple[DhcpLease, ...]:
     if path.stat().st_size > 1024 * 1024:
         raise DeviceError("DHCP lease file exceeds the read limit", "configuration_invalid")
     parser = configparser.ConfigParser(interpolation=None)
@@ -86,28 +97,27 @@ def read_tftpd_leases(path: Path, *, now: datetime | None = None) -> tuple[DhcpL
     if not 0 <= count <= 4096 or not 0 < minutes <= 525600:
         raise DeviceError("Invalid DHCP lease count or lifetime", "configuration_invalid")
     current = now or datetime.now()
+    if current.tzinfo is not None:
+        current = current.astimezone().replace(tzinfo=None)
     leases = []
     for index in range(count):
         prefix = f"Lease_{index}_"
         try:
-            mac = normalize_mac(section[prefix + "MAC"])
             address = ipaddress.IPv4Address(section[prefix + "IP"])
             started = datetime.strptime(section[prefix + "LeaseStartTime"], "%m/%d/%Y/%H:%M:%S")
         except (KeyError, ValueError):
             continue
-        if (
-            address.is_unspecified
-            or address.is_loopback
-            or address.is_multicast
-            or address == ipaddress.IPv4Address("255.255.255.255")
-            or not started <= current < started + timedelta(minutes=minutes)
-        ):
-            continue
-        leases.append(DhcpLease(mac, str(address)))
-    # A conflicting MAC/IP is not a reason to choose an arbitrary client.
-    mac_counts = Counter(lease.mac for lease in leases)
-    address_counts = Counter(lease.address for lease in leases)
-    return tuple(lease for lease in leases if mac_counts[lease.mac] == address_counts[lease.address] == 1)
+        if timedelta(0) <= current - started < timedelta(minutes=minutes):
+            # An unreadable MAC cannot own a binding, but this address may
+            # still be assigned and must not receive a saved login.
+            leases.append(DhcpLease(section.get(prefix + "MAC", ""), str(address)))
+    return tuple(leases)
+
+
+def has_lease_claim(host: str) -> bool:
+    """Even ambiguous claims disqualify an address from endpoint-specific authentication."""
+    path = tftpd_config_path()
+    return path is not None and any(lease.address == host for lease in _active_tftpd_leases(path))
 
 
 def local_dhcp_leases() -> tuple[DhcpLease, ...]:
@@ -115,13 +125,169 @@ def local_dhcp_leases() -> tuple[DhcpLease, ...]:
     return read_tftpd_leases(path) if path is not None else ()
 
 
-class DhcpLeaseDiscoveryProvider:
-    """Follow a verified asset's MAC to a fresh lease, then require its real identity.
+def still_leased(mac: str, host: str) -> bool:
+    """Revalidate the observation after instrument/peer I/O, outside inventory locks."""
+    try:
+        return DhcpLease(normalize_mac(mac), host) in _unique_leases(local_dhcp_leases())
+    except (DeviceError, OSError, ValueError, configparser.Error):
+        return False
 
-    First association uses the verified current address and is committed only
-    after another successful identity query. Ports come from verified resources.
-    Unknown clients never receive guessed SCPI commands or port sweeps.
+
+def _unique_leases(leases: Iterable[DhcpLease]) -> tuple[DhcpLease, ...]:
+    """Only an unambiguous, unicast MAC ↔ address pair is a candidate."""
+    valid = []
+    address_counts: Counter[str] = Counter()
+    for lease in leases:
+        try:
+            address = ipaddress.IPv4Address(lease.address)
+            address_counts[str(address)] += 1
+            mac = normalize_mac(lease.mac)
+        except (TypeError, ValueError):
+            continue
+        if (
+            address.packed[0] == 0
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_multicast
+            or address.is_reserved
+        ):
+            continue
+        valid.append(DhcpLease(mac, str(address)))
+    mac_counts = Counter(lease.mac for lease in valid)
+    return tuple(lease for lease in valid if mac_counts[lease.mac] == address_counts[lease.address] == 1)
+
+
+def _binding_mac(record: dict) -> str:
+    try:
+        return normalize_mac(record["dhcpBinding"]["mac"])
+    except (KeyError, ValueError, TypeError):
+        return ""
+
+
+def stale_lease_target(config: ConnectionConfig, records: Iterable[dict]) -> bool:
+    """Prevent a saved probe from bypassing a verified lease, even if that lease is unavailable.
+
+    A saved, unverified address for another asset must remain available for first
+    registration. A model-owned native protocol may have been saved in VISA syntax.
     """
+    from lab_control.instruments.registry import DEVICE_DEFINITIONS
+
+    host = network_host(config.resource)
+    if not host:
+        return False
+    endpoint = canonical_resource(config.resource)
+    for row in records:
+        binding = row.get("dhcpBinding") or {}
+        key = row.get("identityKey")
+        if (
+            not key
+            or not isinstance(binding, dict)
+            or binding.get("identityKey") != key
+            or not _binding_mac(row)
+            or row.get("primaryResourceExplicit")
+            or (config.adapter and row.get("adapterId") != config.adapter)
+        ):
+            continue
+        serial = (row.get("identity") or {}).get("serial")
+        if config.expected_serial and config.expected_serial != serial:
+            continue
+        definition = DEVICE_DEFINITIONS.get(row.get("adapterId", ""))
+        if definition and not definition.supports_network_relocation:
+            continue
+        if config.adapter and config.expected_serial:
+            return True
+        native = definition is not None and definition.discovery_lan_config is not None
+        for address, entry in row.get("candidates", {}).items():
+            if entry.get("verifiedIdentityKey") != key:
+                continue
+            if canonical_resource(address) == endpoint or (native and network_host(address) == host):
+                return True
+    return False
+
+
+def _valid_profile(record: dict) -> ConnectionConfig | None:
+    """A cached serial, model-only observation or stale binding is not a verified identity."""
+    from lab_control.instruments.registry import DEVICE_DEFINITIONS
+
+    try:
+        identity = DeviceIdentity(**record["identity"])
+        config = ConnectionConfig(**record["config"])
+        key = identity.key
+        if (
+            not key
+            or not identity.manufacturer.strip()
+            or not identity.model.strip()
+            or identity.confidence not in {"exact", "protocol", "device_reported"}
+            or key != record.get("identityKey")
+            or config.adapter not in DEVICE_DEFINITIONS
+            or record.get("adapterId", config.adapter) != config.adapter
+            or config.expected_serial not in ("", identity.serial)
+            or not network_host(config.resource)
+            or record.get("primaryResourceExplicit")
+            or (
+                (record.get("identityConflict") or record.get("discoveryState") == "conflict")
+                and not can_recheck_network_conflict(record)
+            )
+        ):
+            return None
+        return config
+    except (KeyError, AttributeError, TypeError, ValueError, ValidationError):
+        return None
+
+
+def _probe_config(config: ConnectionConfig, address: str) -> ConnectionConfig | None:
+    """Reuse only the verified protocol, endpoint shape and transport framing."""
+    from lab_control.instruments.registry import DEVICE_DEFINITIONS
+
+    definition = DEVICE_DEFINITIONS[config.adapter]
+    transport = config.transport
+    if definition.supported_transports and transport not in definition.supported_transports:
+        return None
+    if not definition.supports_network_relocation:
+        # Never guess a protocol or migrate authentication from an earlier endpoint.
+        return None
+    if definition.discovery_lan_config:
+        return definition.discovery_lan_config(
+            ConnectionConfig(config.resource, config.adapter, transport, timeout=config.timeout), address
+        )
+    resource = replace_network_host(config.resource, address)
+    if transport == "moku" and config.expected_serial and definition.readonly_probe:
+        if not resource.lower().startswith("moku://") or ":" in network_host(config.resource):
+            return None
+        return ConnectionConfig(
+            resource,
+            config.adapter,
+            transport,
+            timeout=config.timeout,
+            expected_serial=config.expected_serial,
+        )
+    socket = re.fullmatch(r"TCPIP\d*::[^:]+::([0-9]{1,5})::SOCKET", resource, re.I)
+    valid_socket = socket and 0 < int(socket[1]) <= 65535
+    if transport == "visa":
+        # VISA's default device is inst0 and its default resource class is INSTR.
+        if not valid_socket and not re.fullmatch(
+            r"TCPIP\d*::[^:]+(?:(?:::[^:\s]+)?::INSTR|::(?:inst|hislip)\d+)?", resource, re.I
+        ):
+            return None
+    elif transport == "tcp":
+        if not valid_socket and not resource.lower().startswith("tcp://"):
+            return None
+    elif transport == "vicp":
+        if not resource.lower().startswith("vicp://"):
+            return None
+    else:
+        return None
+    return ConnectionConfig(
+        resource,
+        transport=transport,
+        timeout=config.timeout,
+        terminator=config.terminator,
+        source_address=config.source_address,
+    )
+
+
+class DhcpLeaseDiscoveryProvider:
+    """Hints are never proof of presence. The scanner must read the identity again."""
 
     name = "dhcp_leases"
 
@@ -129,99 +295,120 @@ class DhcpLeaseDiscoveryProvider:
         self.include_hints = include_hints
         self.inventory, self.settings = inventory, settings
 
-    def enumerate(self) -> tuple[DiscoveryCandidate, ...]:
-        from lab_control.instruments.registry import DEVICE_DEFINITIONS
+    def bound_candidate(
+        self,
+        record: dict,
+        *,
+        check_scope: bool = True,
+        physical_rows: tuple[tuple[str, int], ...] | None = None,
+    ) -> DiscoveryCandidate | None:
+        """Resolve the current binding only. An unchecked interface can only reserve a target.
 
+        Re-resolve with check_scope=True in the worker before any instrument I/O.
+        """
+        if not record.get("identityKey") or not _binding_mac(record):
+            return None
+        candidates = self._enumerate(target=record, check_scope=check_scope, physical_rows=physical_rows)
+        return candidates[0] if len(candidates) == 1 else None
+
+    def enumerate(self) -> tuple[DiscoveryCandidate, ...]:
+        return self._enumerate()
+
+    def _enumerate(
+        self,
+        *,
+        target: dict | None = None,
+        check_scope: bool = True,
+        physical_rows: tuple[tuple[str, int], ...] | None = None,
+    ) -> tuple[DiscoveryCandidate, ...]:
         if not self.settings.enabled:
             return ()
-        networks, restriction = discovery_networks(self.settings)
-        if not networks:
-            return ()
-        leases = local_dhcp_leases()
-        candidates = []
-        for record in self.inventory.all():
-            config = record.get("config", {})
-            resource = config.get("resource", "")
-            parts = resource.split("::")
-            host = network_host(resource)
-            definition = DEVICE_DEFINITIONS.get(config.get("adapter", ""))
-            model_config = definition.discovery_lan_config if definition is not None else None
-            visa_resource = (
-                config.get("transport") == "visa"
-                and len(parts) in (3, 4)
-                and bool(re.fullmatch(r"TCPIP\d*", parts[0], re.I))
-                and parts[-1].upper() in {"INSTR", "SOCKET"}
-                and (parts[-1].upper() != "SOCKET" or (len(parts) == 4 and parts[2].isdigit()))
-            )
-            entry = record.get("candidates", {}).get(resource, {})
-            identity_key = record.get("identityKey")
-            if (
-                not identity_key
-                or not record.get("identity", {}).get("serial")
-                or record.get("primaryResourceExplicit")
-                or (
-                    (record.get("identityConflict") or record.get("discoveryState") == "conflict")
-                    and not can_recheck_network_conflict(record)
+        if check_scope:
+            networks, restriction = discovery_networks(self.settings, physical_rows=physical_rows)
+            if not networks:
+                return ()
+        else:
+            networks = tuple(ipaddress.IPv4Network(n, strict=False) for n in self.settings.networks)
+            restriction = ()
+
+        def allowed(lease):
+            ip = ipaddress.IPv4Address(lease.address)
+            return (
+                (
+                    not networks
+                    or any(ip in n and ip not in (n.network_address, n.broadcast_address) for n in networks)
                 )
-                or not config.get("adapter")
-                or not host
-                or not (visa_resource or model_config)
+                and (not restriction or any(ip in n for n in restriction))
+                and not any(local == lease.address for local, _ in physical_rows or ())
+            )
+
+        leases = tuple(lease for lease in _unique_leases(local_dhcp_leases()) if allowed(lease))
+        if not leases:
+            return ()
+        records = self.inventory.all()
+        owners = Counter(_binding_mac(r) for r in records if r.get("dhcpBinding"))
+        identities = Counter(r.get("identityKey") for r in records if r.get("identityKey"))
+        by_mac = {lease.mac: lease for lease in leases}
+        by_ip = {lease.address: lease for lease in leases}
+        reserved = set(owners)
+        candidates = []
+        for record in records:
+            key = record.get("identityKey")
+            if target is not None and (
+                record.get("id") != target.get("id")
+                or key != target.get("identityKey")
+                or record.get("dhcpBinding") != target.get("dhcpBinding")
             ):
                 continue
-            binding = record.get("dhcpBinding", {})
-            if binding.get("identityKey") == identity_key:
-                matched = [lease for lease in leases if lease.mac == binding.get("mac")]
-            elif entry.get("verifiedIdentityKey") == identity_key and not entry.get("retired"):
-                matched = [lease for lease in leases if lease.address == host]
+            config = _valid_profile(record)
+            if config is None or identities[key] != 1:
+                continue
+            if "dhcpBinding" in record:
+                mac = _binding_mac(record)
+                if not mac or owners[mac] != 1 or record["dhcpBinding"].get("identityKey") != key:
+                    continue
+                lease = by_mac.get(mac)
             else:
+                # A first association may only use this asset's previously verified primary.
+                entry = record.get("candidates", {}).get(config.resource, {})
+                if entry.get("verifiedIdentityKey") != key or entry.get("retired"):
+                    continue
+                lease = by_ip.get(network_host(config.resource))
+                if lease is not None and lease.mac in owners:
+                    continue
+            if lease is None:
                 continue
-            if len(matched) != 1:
+            reserved.add(lease.mac)
+            try:
+                probe = _probe_config(config, lease.address)
+            except (ValueError, ValidationError):
                 continue
-            lease = matched[0]
-            address = ipaddress.IPv4Address(lease.address)
-            if not any(
-                address in net and address not in (net.network_address, net.broadcast_address)
-                for net in networks
-            ) or (restriction and not any(address in net for net in restriction)):
+            if probe is None or network_host(probe.resource) != lease.address:
                 continue
-            timeout = config.get("timeout", self.settings.timeout)
-            if model_config:
-                probe_config = model_config(
-                    ConnectionConfig(resource, config["adapter"], config["transport"], timeout=timeout),
-                    lease.address,
-                )
-            else:
-                actual = "::".join((parts[0], lease.address, *parts[2:]))
-                probe_config = ConnectionConfig(actual, timeout=timeout)
             candidates.append(
                 DiscoveryCandidate(
-                    probe_config,
+                    probe,
                     self.name,
                     {
                         "dhcpMac": lease.mac,
-                        "expectedIdentityKey": identity_key,
+                        "expectedIdentityKey": key,
                         "scope": [str(net) for net in networks],
                     },
-                    safe_scpi=not bool(model_config),
+                    safe_scpi=probe.transport in {"visa", "tcp", "vicp"},
                 )
             )
-        if self.include_hints:
-            known_hosts = {network_host(c.config.resource) for c in candidates}
+        # A reused historical IP may be listed under more than one asset. Do not
+        # send any of their model-specific queries until ownership is resolved.
+        counts = Counter(c.descriptor["dhcpMac"] for c in candidates)
+        unique = [c for c in candidates if counts[c.descriptor["dhcpMac"]] == 1]
+        if target is None and self.include_hints:
             for lease in leases:
-                ip = ipaddress.IPv4Address(lease.address)
-                if (
-                    lease.address not in known_hosts
-                    and any(
-                        ip in net and ip not in (net.network_address, net.broadcast_address)
-                        for net in networks
-                    )
-                    and (not restriction or any(ip in net for net in restriction))
-                ):
-                    candidates.append(
+                if lease.mac not in reserved:
+                    unique.append(
                         DiscoveryCandidate(
-                            ConnectionConfig(f"TCPIP0::{ip}::inst0::INSTR"),
+                            ConnectionConfig(f"TCPIP0::{lease.address}::inst0::INSTR"),
                             "lease_hint",
                             {"dhcpMac": lease.mac},
                         )
                     )
-        return tuple(candidates)
+        return tuple(unique)

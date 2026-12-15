@@ -5,6 +5,7 @@ import pytest
 from lab_control.application.acquisition_recovery import Recovery, retry_delay
 from lab_control.application.network_recovery import NetworkRecovery
 from lab_control.application.runtime import ApplicationRuntime
+from lab_control.discovery import dhcp, lan
 from lab_control.discovery.serial_routes import add_serial_routes, serial_routes
 from lab_control.discovery.types import DiscoveryCandidate
 from lab_control.domain.connections import ConnectionConfig, canonical_resource
@@ -43,7 +44,8 @@ def test_network_outage_deadlines(monkeypatch):
     assert retry_delay(42, network=False) == 5
 
 
-def test_lease_move_and_duplicate_live_identity(tmp_path):
+def test_unbound_duplicate_live_identity(tmp_path, monkeypatch):
+    monkeypatch.setattr(dhcp, "has_lease_claim", lambda _: False)
     first = ConnectionConfig("TCPIP0::192.0.2.10::inst0::INSTR", "rs.fph")
     second = ConnectionConfig("TCPIP0::192.0.2.11::inst0::INSTR", "rs.fph")
     ident = DeviceIdentity("Rohde&Schwarz", "FPH", "SIM-123")
@@ -51,10 +53,9 @@ def test_lease_move_and_duplicate_live_identity(tmp_path):
         row = app.inventory.merge(DiscoveryCandidate(first, "configured"), "old", ident, first.adapter)
         route = NetworkRecovery(app)
         key = row["id"]
-        app.inventory.records[key]["dhcpBinding"] = {"identityKey": ident.key, "mac": "00:11:22:33:44:55"}
-        route.dhcp.enumerate = lambda: [
-            DiscoveryCandidate(second, "dhcp_leases", {"expectedIdentityKey": ident.key})
-        ]
+        app.inventory.merge(
+            DiscoveryCandidate(second, "lan"), "new", ident, second.adapter, reason="identified"
+        )
         session = SimpleNamespace(device_id=key, config=first, identity=ident)
         assert route.route(session).resource == second.resource
         app.probe = lambda _: (ident, first.adapter)
@@ -65,7 +66,7 @@ def test_lease_move_and_duplicate_live_identity(tmp_path):
 
 
 @pytest.mark.parametrize("wrong_serial", [False, True])
-def test_live_recovery_changes_endpoint_only_after_identity(tmp_path, wrong_serial):
+def test_live_recovery_changes_endpoint_only_after_identity(tmp_path, monkeypatch, wrong_serial):
     from dataclasses import replace
 
     from lab_control.demo.instrument import SimulatedInstrument
@@ -73,19 +74,17 @@ def test_live_recovery_changes_endpoint_only_after_identity(tmp_path, wrong_seri
     old = ConnectionConfig("TCPIP0::192.0.2.20::inst0::INSTR", "rs.fph", expected_serial="SIM-456")
     new = replace(old, resource="TCPIP0::192.0.2.21::inst0::INSTR")
     with ApplicationRuntime(root=tmp_path, hardware=False) as app:
-        ident = SimulatedInstrument(old).identify()
+        ident = replace(SimulatedInstrument(old).identify(), confidence="exact")
         record = app.inventory.merge(DiscoveryCandidate(old, "lan"), "old", ident, old.adapter)
         key = record["id"]
-        app.inventory.records[key]["dhcpBinding"] = {"identityKey": ident.key, "mac": "00:11:22:33:44:55"}
+        mac = "00:11:22:33:44:55"
+        app.inventory.records[key]["dhcpBinding"] = {"identityKey": ident.key, "mac": mac}
+        app.lan_settings = lan.LanDiscoverySettings(enabled=True, networks=("192.0.2.0/24",))
         route = NetworkRecovery(app)
-        route.dhcp.enumerate = lambda: [
-            DiscoveryCandidate(new, "dhcp_leases", {"expectedIdentityKey": ident.key})
-        ]
-
-        def offline(_candidate):
-            raise DeviceError("old host unavailable", "connection_failed")
-
-        app.probe = offline
+        monkeypatch.setattr(lan, "_physical_ipv4_rows", lambda: (("192.0.2.1", 24),))
+        monkeypatch.setattr(lan, "conflict_peer_macs", lambda *a, **kw: {"192.0.2.21": mac, "192.0.2.20": ""})
+        monkeypatch.setattr(dhcp, "local_dhcp_leases", lambda: (dhcp.DhcpLease(mac, "192.0.2.21"),))
+        app.probe = lambda _: pytest.fail("do not probe the previous DHCP endpoint")
         app.sessions.recovery.network_route = route.route
         app.sessions.recovery.verify_move = route.verify_move
         app.sessions.recovery.serial_verified = app.serial_autoconnect.verified_route

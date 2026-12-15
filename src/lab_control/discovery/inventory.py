@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from lab_control.discovery.addresses import (
     can_recheck_network_conflict,
+    conflict_hosts,
     follow_verified_address,
     fresh_network_addresses,
     identity_conflict_message,
@@ -302,6 +303,9 @@ class Inventory:
 
         with self.lock:
             resource = candidate.config.resource
+            displaced: dict[str, Any] | None = None
+            absorbed: str | None = None
+            source_record: dict[str, Any] | None = None
             stable_existing = self._by_stable_id(candidate.config.usb_instance_id)
             resource_existing = self._by_resource(resource)
             existing: dict[str, Any] | None
@@ -325,6 +329,33 @@ class Inventory:
             # it can follow the bridge on later insertions.
             if session_device_id:
                 existing = self.records[session_device_id]
+                if identity and network_host(resource):
+                    if existing.get("identityConflict") or existing.get("discoveryState") == "conflict":
+                        raise DeviceError(identity_conflict_message(existing), "identity_conflict")
+                    if existing.get("identityKey") and existing["identityKey"] != identity.key:
+                        raise DeviceError("会话与登记的设备身份不一致", "identity_conflict")
+                    if resource_existing and resource_existing is not existing:
+                        # A confirmed lease move can land on a previous owner's
+                        # endpoint. It must not replace the session's asset ID.
+                        binding = existing.get("dhcpBinding", {})
+                        if not (
+                            identity.key
+                            and identity.key == existing.get("identityKey") == binding.get("identityKey")
+                            and binding.get("mac")
+                            and not existing.get("primaryResourceExplicit")
+                            and resource_existing.get("identityKey") != identity.key
+                            and (
+                                scan_id == "connected"
+                                or (
+                                    reason == "identified"
+                                    and candidate.source == "dhcp_leases"
+                                    and candidate.descriptor.get("expectedIdentityKey") == identity.key
+                                    and candidate.descriptor.get("dhcpMac") == binding["mac"]
+                                )
+                            )
+                        ):
+                            raise DeviceError("连接地址已归属另一条设备记录", "identity_conflict")
+                        displaced = self._displaced_owner(resource_existing, resource)
             elif stable_existing is not None:
                 existing = stable_existing
             elif candidate.config.usb_instance_id:
@@ -389,14 +420,7 @@ class Inventory:
                 and reason == "identified"
             ):
                 # DHCP reuse does not transfer ownership, limits or historical data.
-                endpoint = canonical_resource(resource)
-                for address, entry in existing["candidates"].items():
-                    if canonical_resource(address) == endpoint:
-                        entry.update(
-                            retired=True, presenceState="unreachable", probeReason="address_reassigned"
-                        )
-                update_record_presence(existing)
-                self.repository.save(existing)
+                displaced = self._displaced_owner(existing, resource)
                 existing = None
                 candidate = replace(
                     candidate,
@@ -427,23 +451,45 @@ class Inventory:
                     # A just-connected session owns the candidate ID. Retain both until explicit review;
                     # changing its ID here would orphan the worker and callers' handles.
                     conflict = True
-                elif not existing.get("identityKey") and not conflict:
+                elif identity and not existing.get("identityKey") and not conflict:
                     target = matches[0]
-                    if any(
+                    binding = target.get("dhcpBinding") or {}
+                    pending_config = existing.get("config", {})
+                    # A user may have edited a placeholder before its first
+                    # successful probe. Its settings must not follow an IP.
+                    if network_host(resource) and (
+                        any(
+                            existing.get(k)
+                            for k in ("primaryResourceExplicit", "identityConflict", "slots", "displayName")
+                        )
+                        or pending_config.get("expected_serial") not in (None, "", identity.serial)
+                        or any(
+                            pending_config.get(k) and pending_config[k] != target["config"].get(k)
+                            for k in ("limits", "options", "sdk_path", "server_path")
+                        )
+                    ):
+                        if (
+                            reason == "identified"
+                            and candidate.source == "dhcp_leases"
+                            and not target.get("primaryResourceExplicit")
+                            and binding.get("mac")
+                            and candidate.descriptor.get("dhcpMac") == binding["mac"]
+                            and candidate.descriptor.get("expectedIdentityKey")
+                            == binding.get("identityKey")
+                            == target["identityKey"]
+                        ):
+                            displaced = self._displaced_owner(existing, resource)
+                            existing = target
+                        else:
+                            conflict = True
+                    elif any(
                         mode in target.get("slots", {}) and target["slots"][mode] != slot
                         for mode, slot in existing.get("slots", {}).items()
                     ):
                         conflict = True
                     else:
-                        for address in existing["resources"]:
-                            if address not in target["resources"]:
-                                target["resources"].append(address)
-                        target["candidates"].update(existing["candidates"])
-                        target["displayName"] = target["displayName"] or existing["displayName"]
-                        for mode, slot in existing.get("slots", {}).items():
-                            target["slots"].setdefault(mode, slot)
-                        self.records.pop(existing["id"])
-                        self.repository.remove_inventory(existing["id"])
+                        source_record = existing
+                        absorbed = existing["id"]
                         existing = target
             if existing is None and len(matches) == 1:
                 existing = matches[0]
@@ -459,6 +505,20 @@ class Inventory:
                 "identityKey": None,
                 "adapterId": "",
             }
+            if source_record is not None:
+                for address in source_record["resources"]:
+                    if address not in record["resources"]:
+                        record["resources"].append(address)
+                for address, pending in source_record["candidates"].items():
+                    prior = record["candidates"].get(address, {})
+                    record["candidates"][address] = {
+                        **prior,
+                        **pending,
+                        "sources": {**prior.get("sources", {}), **pending.get("sources", {})},
+                    }
+                record["displayName"] = record["displayName"] or source_record["displayName"]
+                for mode, slot in source_record.get("slots", {}).items():
+                    record["slots"].setdefault(mode, slot)
             if resource not in record["resources"]:
                 record["resources"].append(resource)
             if (
@@ -548,6 +608,18 @@ class Inventory:
                 and reason not in {"cached_active_session", "announced_alias"}
                 and candidate.config.transport == "visa"
                 and record.get("config", {}).get("transport") != "visa"
+                and (
+                    not network_host(record.get("config", {}).get("resource", ""))
+                    or (
+                        record["config"].get("transport") == "tcp"
+                        and not record.get("dhcpBinding")
+                        and (definition := DEVICE_DEFINITIONS.get(record.get("adapterId", ""))) is not None
+                        and definition.supports_network_relocation
+                        and network_host(resource) == network_host(record["config"]["resource"])
+                        and not record.get("identityConflict")
+                        and not record["config"].get("source_address")
+                    )
+                )
                 and not record.get("primaryResourceExplicit")
                 and "config" in record
             )
@@ -572,16 +644,45 @@ class Inventory:
                     scan_id == "connected"
                     and identity.key
                     and record.get("dhcpBinding", {}).get("identityKey") == identity.key
-                    and (definition := DEVICE_DEFINITIONS.get(adapter))
-                    and definition.discovery_lan_config
+                    and network_host(resource)
+                    and not record.get("primaryResourceExplicit")
                 ):
                     follow_verified_address(record, resource, identity, candidate.config)
                     # Connected is a reused label, never simultaneous scan evidence.
-                    retire_previous_hosts(record, resource, uuid4().hex)
+                    if record["config"]["resource"] == resource and not record.get("identityConflict"):
+                        retire_previous_hosts(record, resource, uuid4().hex)
                 if reason == "identified":
-                    follow_verified_address(record, resource, identity, candidate.config)
+                    bound = record.get("dhcpBinding") or {}
+                    observed_mac = candidate.descriptor.get("dhcpMac")
+                    if (
+                        network_host(resource)
+                        and bound.get("mac")
+                        and observed_mac
+                        and observed_mac != bound["mac"]
+                        and not record.get("identityConflict")
+                    ):
+                        record["identityConflict"] = {
+                            "reason": "lease_mac_mismatch",
+                            "scanRunId": scan_id,
+                            "hosts": sorted(
+                                {network_host(resource), network_host(record["config"]["resource"])} - {""}
+                            ),
+                        }
+                    # A LAN advertisement alone cannot replace a bound endpoint.
+                    # Retain it as a candidate to detect a simultaneous duplicate.
+                    if (
+                        not network_host(resource)
+                        or not bound
+                        or (
+                            candidate.source == "dhcp_leases"
+                            and candidate.descriptor.get("expectedIdentityKey") == identity.key
+                            and observed_mac == bound.get("mac")
+                        )
+                    ):
+                        follow_verified_address(record, resource, identity, candidate.config)
                     if (
                         candidate.source in {"dhcp_leases", "lease_hint", "lan"}
+                        and not record.get("primaryResourceExplicit")
                         and candidate.descriptor.get("expectedIdentityKey") == identity.key
                         and candidate.descriptor.get("dhcpMac")
                         and record.get("dhcpBinding", {}).get("mac", candidate.descriptor["dhcpMac"])
@@ -591,6 +692,7 @@ class Inventory:
                             candidate.source == "dhcp_leases"
                             and not record.get("identityConflict")
                             and not record.get("primaryResourceExplicit")
+                            and record["config"]["resource"] == resource
                         ):
                             retire_previous_hosts(record, resource, scan_id)
                         record["dhcpBinding"] = {
@@ -599,7 +701,11 @@ class Inventory:
                         }
                 if reason not in {"cached_active_session", "announced_alias"}:
                     record["lastProbeAt"] = now
-            if adapter:
+            if (
+                adapter
+                and not conflict
+                and (identity or not (network_host(resource) and record.get("identityKey")))
+            ):
                 record["adapterId"] = adapter
                 record["config"]["adapter"] = adapter
             record.update(
@@ -624,7 +730,21 @@ class Inventory:
                 record["identityConflict"] = {**jsonable(identity), "resource": resource}
             _promote_display_name(record)
             update_record_presence(record)
-            self.repository.save(record)
+            if displaced or absorbed:
+                # One commit: a disk error must leave both previous owners
+                # and a pending discovery candidate intact for the next scan.
+                self.repository.save_many(
+                    (record, displaced) if displaced else (record,),
+                    remove_ids=(absorbed,) if absorbed else (),
+                )
+                if displaced:
+                    owner = self.records[displaced["id"]]
+                    owner.clear()
+                    owner.update(displaced)
+                if absorbed:
+                    del self.records[absorbed]
+            else:
+                self.repository.save(record)
             if existing is not None:
                 # Callers that retained the original inventory row must see all
                 # committed observations (including conflict removal) in place.
@@ -633,6 +753,16 @@ class Inventory:
                 record = existing
             self.records[record["id"]] = record
             return record
+
+    @staticmethod
+    def _displaced_owner(owner, resource):
+        updated = deepcopy(owner)
+        endpoint = canonical_resource(resource)
+        for address, entry in updated["candidates"].items():
+            if canonical_resource(address) == endpoint:
+                entry.update(retired=True, presenceState="unreachable", probeReason="address_reassigned")
+        update_record_presence(updated)
+        return updated
 
     def edit(
         self,
@@ -820,6 +950,7 @@ class Inventory:
     def reconcile_network_conflicts(
         self, scan_id: str, cancelled: Callable[[], bool], mismatches: dict[str, str]
     ) -> None:
+        from lab_control.discovery.dhcp import still_leased
         from lab_control.discovery.lan import conflict_peer_macs
 
         snapshots = self.all()
@@ -840,25 +971,28 @@ class Inventory:
                 e.get("scanRunId") == scan_id for e in snapshot["candidates"].values()
             ):
                 continue
-            peers = {
-                network_host(address)
-                for address, entry in snapshot["candidates"].items()
-                if entry.get("verifiedIdentityKey") == key
-                and not entry.get("retired")
-                and network_host(address)
-            }
             live = fresh_network_addresses(snapshot, scan_id)
             hosts = {network_host(address) for address in live}
+            # A stale address from a different scan (possibly on a different
+            # subnet) is not a participant in this collision.
+            peers = conflict_hosts(snapshot) | hosts
             macs = {}
+            bound_mac = snapshot["dhcpBinding"]["mac"]
+            leased = [
+                address
+                for address in live
+                if matches_lease_observation(snapshot["candidates"][address], scan_id, key, bound_mac)
+            ]
             if len(hosts) > 1:
                 detail = "本轮在多个地址读到相同身份：" + "、".join(sorted(hosts))
             elif not hosts:
                 detail = "本轮未从候选地址读到匹配的型号和序列号"
+            elif not leased:
+                detail = "等待当前 DHCP 租约与仪器身份同时核实"
             else:
                 host = next(iter(hosts))
                 macs = conflict_peer_macs(peers)
                 other = []
-                bound_mac = snapshot["dhcpBinding"]["mac"]
                 for peer in sorted(peers - {host}):
                     mac = macs.get(peer)
                     if not mac:
@@ -873,38 +1007,41 @@ class Inventory:
                     detail = "同一物理网段的网卡地址证据不足，未确认先前地址已离线"
                 elif macs[host] != snapshot["dhcpBinding"]["mac"]:
                     detail = f"{host} 返回的网卡地址 {macs[host]} 与资产绑定 {snapshot['dhcpBinding']['mac']} 不一致"
-                elif not snapshot["identityConflict"].get("reason") and not any(
-                    matches_lease_observation(snapshot["candidates"][address], scan_id, key, bound_mac)
-                    for address in live
-                ):
-                    detail = "等待当前 DHCP 租约与仪器身份同时核实"
                 elif other:
                     detail = f"{host} 返回了匹配身份，历史地址 {'、'.join(other)} 仍在线"
+                elif not still_leased(bound_mac, host):
+                    detail = "核对网卡期间 DHCP 租约已变化或暂时不可用，等待复核"
                 else:
                     detail = ""
             if key in mismatches:
                 detail = mismatches[key]
             with self.lock:
-                record = self.records[snapshot["id"]]
+                record = self.records.get(snapshot["id"])
                 # The probes above did not hold the inventory lock over network I/O.
-                if record != snapshot or cancelled():
+                if record is None or record != snapshot or cancelled():
                     continue
+                updated = deepcopy(record)
                 if detail:
-                    record["identityConflict"]["recheckDetail"] = detail
-                    record["identityConflict"]["recheckScanRunId"] = scan_id
-                    self.repository.save(record)
+                    updated["identityConflict"]["recheckDetail"] = detail
+                    updated["identityConflict"]["recheckScanRunId"] = scan_id
+                    self.repository.save(updated)
+                    record.update(updated)
                     continue
                 previous = record["config"]["resource"]
-                address = previous if previous in live else sorted(live)[0]
+                address = previous if previous in leased else sorted(leased)[0]
                 config = ConnectionConfig(**record["candidates"][address]["config"])
-                del record["identityConflict"]
-                retire_previous_hosts(record, address, scan_id)
-                follow_verified_address(record, address, DeviceIdentity(**record["identity"]), config)
-                record.update(
+                del updated["identityConflict"]
+                follow_verified_address(updated, address, DeviceIdentity(**record["identity"]), config)
+                if updated["config"]["resource"] != address or updated.get("identityConflict"):
+                    continue
+                retire_previous_hosts(updated, address, scan_id)
+                updated.update(
                     discoveryState="identified", probeReason="identified", lastError="", probeErrorCode=""
                 )
-                update_record_presence(record)
-                self.repository.save(record)
+                update_record_presence(updated)
+                self.repository.save(updated)
+                record.clear()
+                record.update(updated)
                 self.repository.audit(
                     "network_identity_reconciled",
                     scan_id=scan_id,
