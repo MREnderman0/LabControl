@@ -2,7 +2,8 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from threading import Event
-from time import monotonic, sleep
+from time import monotonic, sleep, time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -20,7 +21,7 @@ def wait(service, scope, task):
     end = monotonic() + 8
     while monotonic() < end:
         status = service.get_task_status(*scope[:2], task["id"])
-        if status["state"] in {"completed", "failed"}:
+        if status["state"] in {"completed", "failed", "cancelled"}:
             return status
         sleep(0.01)
     pytest.fail(str(status))
@@ -114,6 +115,60 @@ def test_ofc_frame_image(experiment, model, channel, label, monkeypatch):
         del agent.previews[preview["id"]]
         assert agent.apply_change(*scope, preview["id"], f"capture-{i}")["id"] == task["id"]
         assert len(frames) == i + 1
+
+
+@pytest.mark.parametrize("model", ["lecroy.8254m", "rigol.dsa815"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_long_legacy_capture_and_render(experiment, monkeypatch, model, cancel):
+    from lab_control.application.agents import service
+    from lab_control.rendering import publication_figure
+
+    agent = experiment.agent
+    device = connect(experiment, model)
+    scope = ("internal", agent.grant_all_devices()[0], device)
+    adapter = experiment.sessions.sessions[device].adapter
+    acquire = adapter.acquire
+    render = publication_figure.export_figure
+    rendering, release = Event(), Event()
+    reads = []
+    elapsed = 0
+    # Advance only the image job clock. The device worker and test waits use real time.
+    clock = SimpleNamespace(monotonic=lambda: monotonic() + elapsed, time=time)
+    monkeypatch.setattr(frame_image, "time", clock)
+    monkeypatch.setattr(service, "time", clock)
+
+    def slow_read(request):
+        nonlocal elapsed
+        reads.append(request)
+        # A native Single owns its trigger deadline. The image deadline resumes afterwards.
+        elapsed += frame_image.TIME_BUDGET + 1 if model == "lecroy.8254m" else 45
+        return acquire(request)
+
+    def slow_render(*args, **kwargs):
+        nonlocal elapsed
+        elapsed += 45
+        rendering.set()
+        assert release.wait(5)
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, "acquire", slow_read)
+    monkeypatch.setattr(publication_figure, "export_figure", slow_render)
+    task = capture(agent, scope, 1, "slow-frame")
+    try:
+        assert rendering.wait(4)
+        if cancel:
+            agent.stop_task(*scope[:2], task["id"], "stop-slow-frame")
+    finally:
+        release.set()
+    status = wait(agent, scope, task)
+    if cancel:
+        assert status["state"] == "cancelled", status
+        assert not list(frame_image.SHARE_ROOT.rglob("*.png"))
+    else:
+        assert status["state"] == "completed", status
+        assert QImage(status["result"]["path"]).width() > 500
+    assert capture(agent, scope, 1, "slow-frame")["id"] == task["id"]
+    assert len(reads) == 1
 
 
 def test_failed_capture_and_timeout_never_publish(experiment, monkeypatch, tmp_path):

@@ -19,8 +19,9 @@ from lab_control.storage.paths import filename_part
 OPERATION = "获取单帧图像"
 KINDS = {"oscilloscope": "waveform", "spectrum_analyzer": "spectrum"}
 SHARE_ROOT = Path("E:/OFC-Share")
-# Leave time for the v0.1.6 client's final get_task_status poll.
-TIME_BUDGET = 27.0
+# Allow slow spectrum sweeps and image exports while leaving the OFC client
+# time to receive the final status. Native scope Single has its own deadline.
+TIME_BUDGET = 540.0
 
 
 def capability(definition):
@@ -37,7 +38,7 @@ def capability(definition):
 
 
 def timeout_error():
-    return DeviceError("单帧任务排队或图片保存超时", "capture_timeout")
+    return DeviceError("单帧任务排队、频谱采集或图片保存超时", "capture_timeout")
 
 
 class FrameImage:
